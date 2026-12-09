@@ -1,0 +1,41 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+*.egg-info/
+dist/
+build/
+
+# Local data (Lite mode warehouse, landing, DLQ, DuckDB files)
+.data/
+*.duckdb
+*.duckdb.wal
+
+# dbt
+packages/transform/target/
+packages/transform/dbt_packages/
+packages/transform/logs/
+
+# Dagster
+.dagster_home/
+tmp*/
+
+# Web
+node_modules/
+apps/web/.next/
+apps/web/out/
+apps/web/public/data/
+.vercel/
+
+# Secrets
+.env
+infra/.env
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
