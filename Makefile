@@ -111,7 +111,8 @@ web-dev: ## Next.js dev server
 
 web-build: ## Lint, typecheck and build the static site (needs public/data)
 	@test -f $(WEB_DATA)/manifest.json || { echo "No data: run 'make web-data' first"; exit 1; }
-	cd apps/web && pnpm lint && pnpm exec tsc --noEmit && pnpm build
+	@# typecheck = `next typegen && tsc`: LayoutProps & co. are generated types (absent on a clean checkout)
+	cd apps/web && pnpm lint && pnpm typecheck && pnpm build
 
 web-test: ## Playwright smoke test against the static build
 	cd apps/web && pnpm exec playwright test
