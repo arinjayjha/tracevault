@@ -1,0 +1,22 @@
+version: 2
+
+models:
+  - name: stg_spans
+    description: Silver spans, deduplicated on event_id.
+    columns:
+      - name: event_id
+        data_tests: [unique, not_null]
+      - name: trace_id
+        data_tests: [not_null]
+      - name: span_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["AGENT_STEP", "LLM_CALL", "TOOL_CALL", "RETRIEVAL"]
+      - name: status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["OK", "ERROR", "TIMEOUT"]
+      - name: duration_ms
+        data_tests: [not_null]

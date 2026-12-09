@@ -1,0 +1,35 @@
+-- Silver: one row per event_id (first committed copy wins), typed, with row-local derivations.
+-- Stage 4 turns this into an append-only incremental model and adds PII redaction + cost.
+select
+    event_id,
+    schema_version,
+    trace_id,
+    span_id,
+    parent_span_id,
+    session_id,
+    agent_name,
+    span_type,
+    span_name,
+    provider,
+    model_name,
+    tool_name,
+    status,
+    attempt,
+    attempt > 1 as is_retry,
+    error_type,
+    error_message,
+    input_tokens,
+    output_tokens,
+    start_time,
+    end_time,
+    date_diff('millisecond', start_time, end_time) as duration_ms,
+    input_payload,
+    output_payload,
+    payload_truncated,
+    attributes,
+    environment,
+    sdk_version,
+    ingested_at,
+    committed_at
+from {{ source('raw', 'bronze_spans') }}
+qualify row_number() over (partition by event_id order by committed_at, ingested_at) = 1

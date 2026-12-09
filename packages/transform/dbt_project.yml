@@ -1,0 +1,20 @@
+name: tracevault
+version: "0.1.0"
+config-version: 2
+profile: tracevault
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: "target"
+clean-targets: ["target", "dbt_packages"]
+
+models:
+  tracevault:
+    staging:
+      +schema: silver
+      +materialized: table   # becomes incremental (append + anti-join) in Stage 4
+    marts:
+      +schema: gold
+      +materialized: table

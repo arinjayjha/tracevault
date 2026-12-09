@@ -1,0 +1,25 @@
+[project]
+name = "tracevault-lakehouse"
+version = "0.1.0"
+description = "TraceVault lakehouse access: settings, Iceberg catalog, Bronze schema + migrations, storage, Bronze->DuckDB loader."
+requires-python = ">=3.12"
+dependencies = [
+    "tracevault-contracts",
+    # pyiceberg-core is required to write day()-partitioned tables (docs/versions.md, finding 1)
+    "pyiceberg[pyarrow,sql-sqlite,pyiceberg-core]>=0.12,<0.13",
+    "duckdb>=2.0,<3",
+    "fsspec>=2025.1",
+]
+
+[project.scripts]
+tracevault-lakehouse = "tracevault_lakehouse.cli:main"
+
+[tool.uv.sources]
+tracevault-contracts = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["tracevault_lakehouse"]
