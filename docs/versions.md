@@ -38,6 +38,41 @@ Verified on 2026-12-09 (WSL2 Ubuntu 22.04, Docker Desktop 28.5.1, Compose v2.40.
 8. **DuckDB 2.0.1:** `median()`/`mad()` work as window functions over
    `RANGE BETWEEN INTERVAL 24 HOURS PRECEDING AND INTERVAL 1 HOUR PRECEDING` (anomaly detector design OK).
 
+## Stage 1 additions (2026-12-09)
+| Component | Version | Where pinned |
+| :--- | :--- | :--- |
+| dbt-core / dbt-duckdb | 1.12.8 / 1.11.1 | `uv.lock` (group `transform`) |
+| FastAPI / Pydantic / uvicorn | 0.166.0 / 2.14.4 / 0.56.0 | `uv.lock` |
+| Node (fnm) / pnpm | 26.15.0 LTS / 12.28.0 | dev machine; CI uses `lts/*` + `packageManager` |
+| Next.js / React / Tailwind | 16.5.1 / 19.3.1 / 4.3.3 | `apps/web/pnpm-lock.yaml` |
+| @duckdb/duckdb-wasm | 1.33.1-dev57.0 (exact) | `apps/web/package.json` |
+| apache-arrow (JS) | ^17 (must match duckdb-wasm's dependency) | `apps/web/package.json` |
+| Playwright | 1.65.2 (Chromium headless shell 159) | `apps/web/package.json` |
+
+9. **DuckDB 2.0 rejects new statements while a result is partially fetched** (`fetchone()` then
+   another `execute()` on the same connection raises `ResourceInUseException`). Use
+   `fetchall()` or the `scalar()` helper in `tracevault_lakehouse.loader`.
+10. **Every DuckDB session must run in UTC** (`TimeZone=UTC` in dbt profile settings, loader and
+    export connections, and DuckDB-WASM). Otherwise TIMESTAMPTZ renders/buckets in the machine's
+    zone (seen: `+05:30`).
+11. **dbt 1.12 only accepts `--project-dir/--profiles-dir` after the subcommand** (`dbt build --project-dir ...`).
+12. **Next.js 16.5 scaffolds with `cacheComponents` + `partialPrefetching` on; both are unsupported
+    with `output: "export"`** (bundled docs: `node_modules/next/dist/docs/app/guides/static-exports.md`).
+13. **`@duckdb/duckdb-wasm`'s npm `latest` tag is a dev build** (`1.33.1-dev57.0`, June 2026; last
+    numbered release 1.32.0). Pinned exactly. Its `apache-arrow` dependency (^17) must be the only
+    Arrow copy: a newer Arrow breaks types and `instanceof` checks.
+14. **Arrow rows: use `toJSON()`, never `toArray()`**: a `StructRow` also has `toArray()`, which
+    drops column names (caught by the Playwright test: KPIs rendered `NaN`).
+15. **pnpm 12 lockfiles are multi-document YAML** (`check-yaml --allow-multiple-documents`).
+16. **Node 26 needs `libatomic1`** on Ubuntu 22.04 WSL (`apt-get install libatomic1`).
+17. **Playwright Chromium on WSL** needs system deps: `sudo pnpm exec playwright install-deps chromium`.
+
+## Deviations from the plan's directory layout
+- New package **`packages/lakehouse`** (`tracevault_lakehouse`): settings, catalog factory, Bronze
+  schema + migrations, storage helpers, and the Bronze->DuckDB loader. The plan had these under
+  `contracts`/`ingestion`/`loader`; keeping them out of `contracts` stops the SDK from depending on
+  PyIceberg, and one package avoids a near-empty `loader` package.
+
 ## Spike status
 - Lite mode (SqlCatalog + local FS): **8/8 checks pass**.
 - Full mode (Lakekeeper + SeaweedFS): **8/8 checks pass** (after adding the `seaweedfs` host entry, finding 2).

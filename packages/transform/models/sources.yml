@@ -1,0 +1,12 @@
+version: 2
+
+sources:
+  - name: raw
+    description: DuckDB mirror of the Iceberg Bronze table, maintained by tracevault_lakehouse.loader.
+    schema: raw
+    tables:
+      - name: bronze_spans
+        loaded_at_field: committed_at
+        columns:
+          - name: event_id
+            data_tests: [not_null]

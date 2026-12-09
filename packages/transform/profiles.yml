@@ -1,0 +1,17 @@
+# Every DuckDB session runs in UTC: date_trunc/strftime on TIMESTAMPTZ use the session time zone,
+# so a machine in another zone would silently shift hourly/daily buckets.
+tracevault:
+  target: "{{ env_var('TRACEVAULT_MODE', 'lite') }}"
+  outputs:
+    lite:
+      type: duckdb
+      path: "{{ env_var('TRACEVAULT_DUCKDB_PATH') }}"
+      threads: 4
+      settings:
+        TimeZone: UTC
+    full:
+      type: duckdb
+      path: "{{ env_var('TRACEVAULT_DUCKDB_PATH') }}"
+      threads: 4
+      settings:
+        TimeZone: UTC

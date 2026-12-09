@@ -2,7 +2,18 @@ SHELL := /bin/bash
 COMPOSE := docker compose --env-file infra/.env -f infra/docker-compose.yml
 UV := uv
 
-.PHONY: help up down nuke ps logs check-hosts spike-lite spike-full spike lint fmt test
+# Lite mode defaults (override on the command line for Full mode later).
+export TRACEVAULT_MODE ?= lite
+export TRACEVAULT_DATA_DIR ?= $(CURDIR)/.data
+export TRACEVAULT_DUCKDB_PATH ?= $(TRACEVAULT_DATA_DIR)/warehouse.duckdb
+GATEWAY_PORT ?= 8000
+# dbt >= 1.12 only accepts these flags after the subcommand: `dbt build $(DBT_ARGS)`
+DBT_ARGS := --project-dir packages/transform --profiles-dir packages/transform
+WEB_DATA := apps/web/public/data
+
+.PHONY: help up down nuke ps logs check-hosts spike-lite spike-full spike lint fmt test \
+	migrate gateway emit commit load dbt export skeleton clean-data \
+	web-install web-data web-dev web-build web-test ci
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -51,5 +62,58 @@ fmt: ## Auto-format
 	$(UV) run ruff format .
 	$(UV) run ruff check --fix .
 
-test: ## Run tests
+test: ## Run Python tests
 	$(UV) run pytest
+
+# ---------------------------------------------------------------- pipeline (walking skeleton)
+
+migrate: ## Create/upgrade the Bronze Iceberg table
+	$(UV) run tracevault-lakehouse migrate
+
+gateway: ## Run the ingestion gateway in the foreground (port $(GATEWAY_PORT))
+	$(UV) run uvicorn tracevault_ingest.app:app --port $(GATEWAY_PORT)
+
+emit: ## Send one demo trace to a running gateway
+	$(UV) run python -m tracevault_sdk.examples.hello_trace --endpoint http://localhost:$(GATEWAY_PORT)
+
+commit: ## Commit everything in landing/pending to Iceberg
+	$(UV) run tracevault-ingest commit-drain
+
+load: ## Mirror new Bronze rows into DuckDB
+	$(UV) run tracevault-lakehouse load
+
+dbt: ## dbt build (models + tests)
+	$(UV) run dbt build $(DBT_ARGS)
+
+export: ## Export Gold to content-hashed ZSTD Parquet + manifest for the web app
+	$(UV) run python packages/transform/scripts/export_wasm.py --out $(WEB_DATA)
+
+skeleton: migrate ## End-to-end: gateway -> emit -> commit -> load -> dbt -> export
+	@set -e; \
+	$(UV) run uvicorn tracevault_ingest.app:app --port $(GATEWAY_PORT) --log-level warning & pid=$$!; \
+	trap "kill $$pid 2>/dev/null" EXIT; \
+	for i in $$(seq 1 50); do curl -sf localhost:$(GATEWAY_PORT)/health >/dev/null && break; sleep 0.2; done; \
+	$(MAKE) --no-print-directory emit
+	$(MAKE) --no-print-directory commit load dbt export
+
+clean-data: ## Delete ALL local Lite-mode data (.data/) and web exports
+	rm -rf $(TRACEVAULT_DATA_DIR) $(WEB_DATA)
+
+# ---------------------------------------------------------------- web
+
+web-install: ## Install web dependencies (+ Playwright Chromium)
+	cd apps/web && pnpm install --frozen-lockfile && pnpm exec playwright install chromium
+
+web-data: clean-data skeleton ## Fresh Lite pipeline run -> apps/web/public/data
+
+web-dev: ## Next.js dev server
+	cd apps/web && pnpm dev
+
+web-build: ## Lint, typecheck and build the static site (needs public/data)
+	@test -f $(WEB_DATA)/manifest.json || { echo "No data: run 'make web-data' first"; exit 1; }
+	cd apps/web && pnpm lint && pnpm exec tsc --noEmit && pnpm build
+
+web-test: ## Playwright smoke test against the static build
+	cd apps/web && pnpm exec playwright test
+
+ci: lint test web-data web-build web-test ## Run the same steps as .github/workflows/ci.yml

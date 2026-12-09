@@ -1,0 +1,23 @@
+version: 2
+
+models:
+  - name: gold_kpis
+    description: Headline KPIs (single row).
+    config:
+      contract:
+        enforced: true
+    columns:
+      - name: total_traces
+        data_type: bigint
+        data_tests: [not_null]
+      - name: total_spans
+        data_type: bigint
+        data_tests: [not_null]
+      - name: total_tokens
+        data_type: bigint
+      - name: trace_error_rate
+        data_type: double
+      - name: p95_trace_duration_ms
+        data_type: double
+      - name: data_through
+        data_type: timestamp with time zone

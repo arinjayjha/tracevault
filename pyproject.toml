@@ -3,13 +3,25 @@ name = "tracevault"
 version = "0.1.0"
 description = "AI agent & LLM telemetry lakehouse (workspace root)"
 requires-python = ">=3.12,<3.13"
+dependencies = [
+    "tracevault-contracts",
+    "tracevault-sdk",
+    "tracevault-lakehouse",
+    "tracevault-ingestion",
+]
 
 [tool.uv]
 package = false
+default-groups = ["dev", "transform"]
 
 [tool.uv.workspace]
-# Members are added as packages/* are created (contracts, sdk, simulator, ingestion, loader, pipeline).
-members = []
+members = ["packages/contracts", "packages/sdk", "packages/lakehouse", "packages/ingestion"]
+
+[tool.uv.sources]
+tracevault-contracts = { workspace = true }
+tracevault-sdk = { workspace = true }
+tracevault-lakehouse = { workspace = true }
+tracevault-ingestion = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -19,13 +31,26 @@ dev = [
     "hypothesis",
     "pre-commit",
 ]
+transform = [
+    "dbt-core>=1.9",
+    "dbt-duckdb>=1.9",
+]
 
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+extend-exclude = ["apps/web", "packages/transform/target", "packages/transform/dbt_packages"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "tracevault_contracts",
+    "tracevault_sdk",
+    "tracevault_lakehouse",
+    "tracevault_ingest",
+]
 
 [tool.mypy]
 python_version = "3.12"
@@ -34,4 +59,4 @@ ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["packages"]
-addopts = "-ra"
+addopts = "-ra --import-mode=importlib"

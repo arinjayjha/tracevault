@@ -29,6 +29,8 @@ node_modules/
 apps/web/.next/
 apps/web/out/
 apps/web/public/data/
+apps/web/test-results/
+apps/web/playwright-report/
 .vercel/
 
 # Secrets
