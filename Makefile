@@ -13,7 +13,7 @@ WEB_DATA := apps/web/public/data
 
 .PHONY: help up down nuke ps logs check-hosts spike-lite spike-full spike lint fmt test \
 	migrate gateway emit commit load dbt export skeleton clean-data \
-	web-install web-data web-dev web-build web-test ci
+	web-install web-data web-dev web-build web-test ci deploy web-test-live
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -117,3 +117,15 @@ web-test: ## Playwright smoke test against the static build
 	cd apps/web && pnpm exec playwright test
 
 ci: lint test web-data web-build web-test ## Run the same steps as .github/workflows/ci.yml
+
+# Git auto-deploys are disabled (apps/web/vercel.json): production deploys always come from a
+# local/CI prebuilt output that includes public/data.
+deploy: ## Build with current public/data and deploy to Vercel production
+	@test -f $(WEB_DATA)/manifest.json || { echo "No data: run 'make web-data' first"; exit 1; }
+	cd apps/web && vercel pull --yes --environment=production && vercel build --prod \
+	  && vercel deploy --prebuilt --prod
+
+web-test-live: ## Browser smoke test against the production URL (LIVE_URL=...)
+	cd apps/web && BASE_URL=$(LIVE_URL) pnpm exec playwright test
+
+LIVE_URL ?= https://tracevault-swart.vercel.app
