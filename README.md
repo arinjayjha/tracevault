@@ -2,18 +2,75 @@
 
 AI agent & LLM telemetry lakehouse: Python SDK → FastAPI gateway → durable landing → Apache Iceberg (Bronze) → DuckDB + dbt (Silver/Gold) → static Next.js + DuckDB-WASM UI.
 
-The full design, stages, and decisions are in [docs/project-plan.md](docs/project-plan.md).
+The full design, stages, and decisions are in [docs/project-plan.md](docs/project-plan.md);
+pinned versions and everything learned while building are in [docs/versions.md](docs/versions.md).
 
-> Status: Stage 0 (environment, infra, integration spike).
+> Status: Stages 0–2 done (infra + spike, walking skeleton live at
+> https://tracevault-swart.vercel.app, SDK + deterministic simulator). Next: Stage 3
+> (ingestion gateway, committer and Bronze hardening).
 
 ## Prerequisites
 - WSL2 (Ubuntu) or Linux/macOS; keep this repo outside OneDrive/Dropbox.
-- Docker (Docker Desktop with WSL integration enabled for your distro).
-- [`uv`](https://docs.astral.sh/uv/), `make`.
+- [`uv`](https://docs.astral.sh/uv/), `make`; Node + pnpm for the web app.
+- Docker (Docker Desktop with WSL integration) for Full Mode only.
 
-## Full Mode host setup (one time)
+## Quick start (Lite Mode: no Docker)
+```bash
+make test        # unit, property and end-to-end tests
+make sim-check   # same simulated day, two processes -> identical SHA-256
+make demo-data   # 30 simulated days -> landing -> Iceberg -> DuckDB -> dbt -> Parquet (~2 min)
+make web-dev     # dashboard on http://localhost:3000 (reads apps/web/public/data)
+make ci          # everything CI runs: lint, mypy, tests, pipeline, web build, browser test
+```
+`make help` lists every target. `make clean-data` deletes the local Lite data (`.data/`).
+
+## Instrumenting an agent (SDK)
+```python
+import tracevault_sdk as tv
+
+tv.configure(
+    endpoint="http://localhost:8000",
+    api_key="dev-key",
+    agent_name="support-triage-agent",
+    redact=tv.redact_pii,
+)
+
+
+@tv.trace_llm(provider="anthropic", model="claude-sonnet-5-5")
+def draft_reply(prompt: str):
+    return client.messages.create(...)  # token usage is read from the response
+
+
+@tv.trace_tool
+def lookup_order(order_id: str) -> dict: ...
+
+
+@tv.trace_agent
+def handle_ticket(message: str):
+    lookup_order("A-17")
+    return draft_reply(message)
+```
+- Spans are sent in the background: `export` never blocks or raises, the queue is bounded
+  (oldest events are dropped and counted when full), transient errors are retried with
+  full-jitter backoff honoring `Retry-After`, and pending spans are flushed at exit.
+- Works in sync and async code. For thread pools use `pool.submit(tv.wrap(fn), ...)` so the
+  work stays in the current trace. `with tv.span("name", tv.SpanType.RETRIEVAL) as s:` covers
+  code that isn't a function.
+
+## Simulated traffic
+`tracevault-sim` generates ~2,000 traces/day across four agents, byte-identical for a given
+date, with labelled chaos: 3% duplicate re-sends, 1% invalid events, garbage bodies, fake PII,
+truncated payloads, and ~2 incidents/week (latency, error spikes, runaway tool loops). Each
+day's ground truth is written to `.data/sim/labels/`.
+```bash
+uv run tracevault-sim --days 30                          # direct into landing (no server)
+uv run tracevault-sim --days 1 --mode http --endpoint http://localhost:8000
+uv run tracevault-sim --start 2026-01-15 --dry-run       # hashes only
+```
+
+## Full Mode (Docker: SeaweedFS + Postgres + Lakekeeper)
 Lakekeeper gives every client the S3 endpoint `http://seaweedfs:8333`. Inside Docker that name
-resolves automatically; on your machine it must point to localhost:
+resolves automatically; on your machine it must point to localhost (one time):
 
 ```bash
 # WSL: stop WSL from regenerating /etc/hosts, then add the entry
@@ -23,9 +80,12 @@ make check-hosts
 ```
 (Linux/macOS: only the second line. CI does the same in its workflow.)
 
-## Quick start
 ```bash
 make up          # SeaweedFS + Postgres + Lakekeeper, initialized and healthy
 make spike       # Stage 0 integration spike (Lite + Full mode)
 make down        # stop (keeps data); `make nuke` also deletes volumes
 ```
+
+## Deploying the dashboard
+Git auto-deploys are off; production is always a prebuilt output that includes the data:
+`make web-data` (or `make demo-data`) then `make deploy`, and `make web-test-live` to check it.

@@ -8,6 +8,7 @@ dependencies = [
     "tracevault-sdk",
     "tracevault-lakehouse",
     "tracevault-ingestion",
+    "tracevault-simulator",
 ]
 
 [tool.uv]
@@ -15,13 +16,20 @@ package = false
 default-groups = ["dev", "transform"]
 
 [tool.uv.workspace]
-members = ["packages/contracts", "packages/sdk", "packages/lakehouse", "packages/ingestion"]
+members = [
+    "packages/contracts",
+    "packages/sdk",
+    "packages/lakehouse",
+    "packages/ingestion",
+    "packages/simulator",
+]
 
 [tool.uv.sources]
 tracevault-contracts = { workspace = true }
 tracevault-sdk = { workspace = true }
 tracevault-lakehouse = { workspace = true }
 tracevault-ingestion = { workspace = true }
+tracevault-simulator = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -50,6 +58,7 @@ known-first-party = [
     "tracevault_sdk",
     "tracevault_lakehouse",
     "tracevault_ingest",
+    "tracevault_sim",
 ]
 
 [tool.mypy]
@@ -63,6 +72,8 @@ module = ["*.tests.*", "conftest", "*.conftest"]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
 disallow_untyped_calls = false
+disallow_any_generics = false
+warn_return_any = false
 check_untyped_defs = true
 
 [tool.pytest.ini_options]

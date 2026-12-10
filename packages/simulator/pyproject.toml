@@ -1,0 +1,21 @@
+[project]
+name = "tracevault-simulator"
+version = "0.1.0"
+description = "Deterministic synthetic agent traffic with labelled chaos (ground truth) for TraceVault."
+requires-python = ">=3.12"
+dependencies = ["tracevault-contracts", "tracevault-sdk", "tracevault-ingestion"]
+
+[project.scripts]
+tracevault-sim = "tracevault_sim.cli:main"
+
+[tool.uv.sources]
+tracevault-contracts = { workspace = true }
+tracevault-sdk = { workspace = true }
+tracevault-ingestion = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["tracevault_sim"]

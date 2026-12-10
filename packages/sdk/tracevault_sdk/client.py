@@ -13,8 +13,7 @@ import httpx
 import uuid_utils
 
 from tracevault_contracts import SpanEvent
-
-SDK_VERSION = "0.1.0"
+from tracevault_sdk._version import SDK_VERSION
 
 
 def new_trace_id() -> str:

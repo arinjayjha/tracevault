@@ -76,3 +76,40 @@ Verified on 2026-12-09 (WSL2 Ubuntu 22.04, Docker Desktop 28.5.1, Compose v2.40.
 ## Spike status
 - Lite mode (SqlCatalog + local FS): **8/8 checks pass**.
 - Full mode (Lakekeeper + SeaweedFS): **8/8 checks pass** (after adding the `seaweedfs` host entry, finding 2).
+
+## Stage 2 additions (2026-12-10)
+No new third-party dependencies: the SDK uses httpx + uuid-utils (already pinned), the simulator
+only the standard library and the workspace packages.
+
+18. **contextvars don't follow work into a `ThreadPoolExecutor`.** A pool thread runs in its own
+    context, so a span started there begins a new trace. `tracevault_sdk.wrap(fn)` captures the
+    caller's context; each call runs in `captured.copy()`, because one `Context` object can't be
+    entered by two threads at once (`RuntimeError: cannot enter context`).
+19. **`fork()` inherits the exporter's queue and possibly a held lock.** `os.register_at_fork`
+    resets every live exporter in the child (fresh lock, empty queue, worker restarted lazily), so
+    the parent's queued events are never sent twice.
+20. **Python's `hash()` is salted per process.** All simulator randomness comes from
+    `random.Random(sha256(seed:key))`; a test runs the dry-run under two `PYTHONHASHSEED`s.
+21. **Pydantic's lax mode coerces numeric strings** (`"123"` -> `123`), so the simulator's
+    "wrong type" corruption uses `"lots"`, which can never validate.
+22. **Full-scale Lite run (30 days, `make demo-data` steps, WSL2 laptop):**
+    417,807 accepted / 405,589 unique / 4,177 DLQ records; all reconciliation invariants hold
+    (Bronze rows = expected accepted, Bronze distinct = Silver rows = valid unique, DLQ = expected).
+    Timings: sim (direct) 70 s, commit-drain 24 s (9 cycles of ~50k), load 10 s, dbt 16 s.
+    **Peak memory: load 1.0 GB, commit 0.63 GB**: neither streams yet (both build the whole
+    cycle/scan in memory). Stage 3 must stream Arrow record batches as the plan says.
+23. **Gold `trace_error_rate` (skeleton) counts a trace as failed if any attempt failed**, even
+    when the retry succeeded (8.1% on the demo data). Stage 4's `gold_traces_summary` must use
+    the root span's final status.
+24. `fastapi.testclient` emits `StarletteDeprecationWarning` (httpx with Starlette's TestClient is
+    deprecated in Starlette 1.10). Harmless for now; revisit when upgrading FastAPI.
+
+## Deviations in Stage 2
+- **Simulator HTTP mode uses the SDK's transport + retry policy, not the exporter queue.** Chaos
+  needs raw bodies the exporter would never produce (non-JSON, contract violations), and both
+  modes must send byte-identical bodies. The exporter itself is covered by its own tests and an
+  end-to-end test (decorators -> exporter -> real gateway -> landing).
+- **All simulated events are `schema_version` 1.** The v2 contract (cached/reasoning tokens)
+  arrives in Stage 4; the simulator switches two agents to v2 then.
+- Added `trace_retrieval` (RETRIEVAL spans) and `span()` context manager alongside the three
+  decorators, plus `redact_pii` as a ready-made client-side redaction hook.

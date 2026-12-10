@@ -1,7 +1,7 @@
 [project]
 name = "tracevault-sdk"
-version = "0.1.0"
-description = "TraceVault Python telemetry SDK. Stage 1: minimal synchronous client; Stage 2 adds the background exporter and tracing decorators."
+version = "0.2.0"
+description = "TraceVault Python telemetry SDK: tracing decorators and a non-blocking background exporter."
 requires-python = ">=3.12"
 dependencies = ["tracevault-contracts", "httpx>=0.28", "uuid-utils>=0.10"]
 

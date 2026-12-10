@@ -13,7 +13,7 @@ WEB_DATA := apps/web/public/data
 
 .PHONY: help up down nuke ps logs check-hosts spike-lite spike-full spike lint typecheck fmt test \
 	migrate gateway emit commit load dbt export skeleton clean-data \
-	web-install web-data web-dev web-build web-test ci deploy web-test-live
+	web-install web-data web-dev web-build web-test ci deploy web-test-live sim sim-check demo-data
 
 help: ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
@@ -98,6 +98,20 @@ skeleton: migrate ## End-to-end: gateway -> emit -> commit -> load -> dbt -> exp
 	for i in $$(seq 1 50); do curl -sf localhost:$(GATEWAY_PORT)/health >/dev/null && break; sleep 0.2; done; \
 	$(MAKE) --no-print-directory emit
 	$(MAKE) --no-print-directory commit load dbt export
+
+# ---------------------------------------------------------------- simulator (Stage 2)
+SIM_DAYS ?= 30
+
+sim: ## Simulate SIM_DAYS days of traffic ending yesterday (UTC) into landing (direct mode)
+	$(UV) run tracevault-sim --days $(SIM_DAYS)
+
+sim-check: ## Stage 2 check: two dry runs of one day, in different processes, hash identically
+	@a=$$(PYTHONHASHSEED=1 $(UV) run tracevault-sim --start 2026-01-15 --dry-run | tail -1); \
+	b=$$(PYTHONHASHSEED=2 $(UV) run tracevault-sim --start 2026-01-15 --dry-run | tail -1); \
+	echo "$$a"; if [ "$$a" = "$$b" ]; then echo "deterministic: OK"; else echo "MISMATCH: $$b"; exit 1; fi
+
+demo-data: clean-data migrate ## Lite pipeline over SIM_DAYS of simulated traffic -> apps/web/public/data
+	$(MAKE) --no-print-directory sim commit load dbt export
 
 clean-data: ## Delete ALL local Lite-mode data (.data/) and web exports
 	rm -rf $(TRACEVAULT_DATA_DIR) $(WEB_DATA)
