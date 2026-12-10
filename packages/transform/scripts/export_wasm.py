@@ -13,6 +13,7 @@ import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import duckdb
 
@@ -40,7 +41,7 @@ def main() -> int:
     for old in out.glob("*.parquet"):
         old.unlink()
 
-    files: dict[str, dict] = {}
+    files: dict[str, dict[str, Any]] = {}
     with duckdb.connect(args.db, read_only=True, config={"TimeZone": "UTC"}) as con:
         for name, table in TABLES.items():
             tmp = out / f"{name}.tmp.parquet"

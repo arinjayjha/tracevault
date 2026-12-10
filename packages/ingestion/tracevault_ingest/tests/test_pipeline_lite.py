@@ -104,4 +104,6 @@ def test_committed_at_strictly_increases(env):
         )
         assert resp.json()["accepted"] == 3
         stamps.append(commit_once(settings, catalog, now=frozen).committed_at)  # same clock
-    assert stamps[1] == stamps[0] + timedelta(microseconds=1)
+    first, second = stamps
+    assert first is not None
+    assert second == first + timedelta(microseconds=1)

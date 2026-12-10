@@ -29,6 +29,9 @@ jobs:
       - name: Lint (ruff)
         run: make lint
 
+      - name: Typecheck (mypy --strict)
+        run: make typecheck
+
       - name: Unit + integration tests
         run: make test
 

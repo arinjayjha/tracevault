@@ -112,7 +112,7 @@ def commit_once(
 
 def commit_drain(settings: Settings, catalog: Catalog) -> list[CommitResult]:
     """Repeat commit_once until pending/ is empty (Lite mode / daily refresh)."""
-    results = []
+    results: list[CommitResult] = []
     while True:
         res = commit_once(settings, catalog)
         if res.files == 0:

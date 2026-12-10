@@ -57,6 +57,14 @@ python_version = "3.12"
 strict = true
 ignore_missing_imports = true
 
+# Tests may stay unannotated (pytest fixtures); production code is fully strict.
+[[tool.mypy.overrides]]
+module = ["*.tests.*", "conftest", "*.conftest"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_calls = false
+check_untyped_defs = true
+
 [tool.pytest.ini_options]
 testpaths = ["packages"]
 addopts = "-ra --import-mode=importlib"

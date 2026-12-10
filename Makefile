@@ -11,7 +11,7 @@ GATEWAY_PORT ?= 8000
 DBT_ARGS := --project-dir packages/transform --profiles-dir packages/transform
 WEB_DATA := apps/web/public/data
 
-.PHONY: help up down nuke ps logs check-hosts spike-lite spike-full spike lint fmt test \
+.PHONY: help up down nuke ps logs check-hosts spike-lite spike-full spike lint typecheck fmt test \
 	migrate gateway emit commit load dbt export skeleton clean-data \
 	web-install web-data web-dev web-build web-test ci deploy web-test-live
 
@@ -57,6 +57,9 @@ spike: spike-lite spike-full ## Run both spike modes
 lint: ## Ruff lint + format check
 	$(UV) run ruff check .
 	$(UV) run ruff format --check .
+
+typecheck: ## mypy --strict over all Python packages (tests relaxed in pyproject.toml)
+	$(UV) run mypy packages
 
 fmt: ## Auto-format
 	$(UV) run ruff format .
@@ -117,7 +120,7 @@ web-build: ## Lint, typecheck and build the static site (needs public/data)
 web-test: ## Playwright smoke test against the static build
 	cd apps/web && pnpm exec playwright test
 
-ci: lint test web-data web-build web-test ## Run the same steps as .github/workflows/ci.yml
+ci: lint typecheck test web-data web-build web-test ## Run the same steps as .github/workflows/ci.yml
 
 # Git auto-deploys are disabled (apps/web/vercel.json): production deploys always come from a
 # local/CI prebuilt output that includes public/data.
