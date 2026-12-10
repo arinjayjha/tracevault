@@ -9,6 +9,7 @@ members = [
     "tracevault-ingestion",
     "tracevault-lakehouse",
     "tracevault-sdk",
+    "tracevault-simulator",
 ]
 
 [[package]]
@@ -1447,6 +1448,7 @@ dependencies = [
     { name = "tracevault-ingestion" },
     { name = "tracevault-lakehouse" },
     { name = "tracevault-sdk" },
+    { name = "tracevault-simulator" },
 ]
 
 [package.dev-dependencies]
@@ -1468,6 +1470,7 @@ requires-dist = [
     { name = "tracevault-ingestion", editable = "packages/ingestion" },
     { name = "tracevault-lakehouse", editable = "packages/lakehouse" },
     { name = "tracevault-sdk", editable = "packages/sdk" },
+    { name = "tracevault-simulator", editable = "packages/simulator" },
 ]
 
 [package.metadata.requires-dev]
@@ -1536,7 +1539,7 @@ requires-dist = [
 
 [[package]]
 name = "tracevault-sdk"
-version = "0.1.0"
+version = "0.2.0"
 source = { editable = "packages/sdk" }
 dependencies = [
     { name = "httpx" },
@@ -1549,6 +1552,23 @@ requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
     { name = "tracevault-contracts", editable = "packages/contracts" },
     { name = "uuid-utils", specifier = ">=0.10" },
+]
+
+[[package]]
+name = "tracevault-simulator"
+version = "0.1.0"
+source = { editable = "packages/simulator" }
+dependencies = [
+    { name = "tracevault-contracts" },
+    { name = "tracevault-ingestion" },
+    { name = "tracevault-sdk" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "tracevault-contracts", editable = "packages/contracts" },
+    { name = "tracevault-ingestion", editable = "packages/ingestion" },
+    { name = "tracevault-sdk", editable = "packages/sdk" },
 ]
 
 [[package]]

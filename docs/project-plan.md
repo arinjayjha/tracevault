@@ -336,13 +336,13 @@ Gold is fully rebuilt on every run. That takes seconds at this scale, and it avo
 
 ### Stage 0: Environment, Infra & Integration Spike (Days 1–3)
 **Goal:** Reproducible environment, and the riskiest integrations proven to work.
-- [ ] WSL2 setup, repo outside OneDrive, `.gitattributes`, uv workspace, ruff, mypy, pytest, pre-commit, pnpm.
-- [ ] `infra/docker-compose.yml`:
+- [x] WSL2 setup, repo outside OneDrive, `.gitattributes`, uv workspace, ruff, mypy, pytest, pre-commit, pnpm.
+- [x] `infra/docker-compose.yml`:
   - **SeaweedFS** (S3 API on `:8333`) and `storage-init` (aws-cli creates buckets, idempotent).
   - **Postgres** and **Lakekeeper**.
   - `lakekeeper-init`: bootstraps Lakekeeper and creates the warehouse with an S3-compatible storage profile (explicit endpoint, path-style access, region set). It treats "already exists" as success so re-runs are safe.
   - A healthcheck for every service, with `depends_on: condition: service_healthy`.
-- [ ] **Spike (time-box: 1.5 days; Lakekeeper wiring ≤ 0.5 day):**
+- [x] **Spike (time-box: 1.5 days; Lakekeeper wiring ≤ 0.5 day):**
   1. PyIceberg writes and reads a 1,000-row table **from the WSL host** in both Full and Lite modes.
   2. Watch for the **host vs container endpoint problem**: the warehouse endpoint is configured as `http://seaweedfs:8333`, which the host cannot resolve. Choose a fix and document it: a hosts-file entry `127.0.0.1 seaweedfs`, or running pipeline commands in a tools container.
   3. Check credential handling: with credential vending/STS disabled, do clients use static keys or remote signing? Confirm PyIceberg can write either way.
@@ -352,34 +352,34 @@ Gold is fully rebuilt on every run. That takes seconds at this scale, and it avo
      - If Lakekeeper fights you past the time-box: use `apache/iceberg-rest-fixture` with JDBC (Postgres) persistence.
      - If SeaweedFS misbehaves: use RustFS (Apache-2.0, MinIO-compatible).
   7. Write `docs/versions.md`.
-- [ ] **Verification:** `make up` reports all services healthy; `aws s3 ls --endpoint-url ...` shows the buckets; the spike script passes in both modes.
+- [x] **Verification:** `make up` reports all services healthy; `aws s3 ls --endpoint-url ...` shows the buckets; the spike script passes in both modes.
 
 ### Stage 1: Walking Skeleton (Days 4–6)
 **Goal:** One span travels the entire path to a public URL. (Lite mode is fine here; Full-mode wiring is finished in Stage 3.)
-- [ ] Minimal contract → minimal SDK (synchronous POST) → `/v1/traces/batch` → landing → `commit-once` → loader → one dbt model → one Parquet export → a Next.js page showing **one KPI computed by DuckDB-WASM**.
-- [ ] Handle these DuckDB-WASM and static-export issues **now**, not in Stage 6:
+- [x] Minimal contract → minimal SDK (synchronous POST) → `/v1/traces/batch` → landing → `commit-once` → loader → one dbt model → one Parquet export → a Next.js page showing **one KPI computed by DuckDB-WASM**.
+- [x] Handle these DuckDB-WASM and static-export issues **now**, not in Stage 6:
   - **Client-only loading:** load DuckDB-WASM client-side only (`"use client"`, dynamic import, nothing at SSR or build time).
   - **Bundles:** use `selectBundle` with the jsDelivr bundles. It automatically picks the single-threaded `eh` bundle when the page isn't cross-origin isolated. Never depend on the multi-threaded `coi` bundle: it needs COOP/COEP response headers, which static export doesn't apply and GitHub Pages can't set.
   - **Absolute file URLs:** resolve every data URL against `window.location.origin` before calling `registerFileURL`. The worker runs from a blob URL, so relative paths won't resolve.
   - **Arrow value conversion** (`lib/arrow.ts`): `BIGINT` comes back as JS `BigInt`, which breaks `JSON.stringify` and charting libraries, so convert it (or `CAST` in SQL). Normalize timestamps and LIST values in the same place.
-- [ ] Vercel project setup:
+- [x] Vercel project setup:
   - Root directory `apps/web`.
   - `vercel.json` disables Git auto-deploys. Otherwise every push would trigger a Vercel build with an empty `public/data/` and publish a broken site.
   - Deploy with `vercel pull --yes --environment=production` → `vercel build --prod` → `vercel deploy --prebuilt --prod`, using the `VERCEL_TOKEN`, `VERCEL_ORG_ID`, and `VERCEL_PROJECT_ID` secrets.
-- [ ] Bare `ci.yml` (ruff, pytest, `pnpm build`).
-- [ ] **Verification:** the public Vercel URL shows a number computed from a span you emitted locally.
+- [x] Bare `ci.yml` (ruff, pytest, `pnpm build`).
+- [x] **Verification:** the public Vercel URL shows a number computed from a span you emitted locally.
 
 ### Stage 2: SDK & Synthetic Simulator (Days 7–11)
 **Goal:** A producer that never hurts the host app, and realistic, messy, *reproducible* traffic.
-- [ ] `exporter.py`: a background daemon thread, so it works in both sync and async apps (a bare `asyncio.Queue` only works inside a running event loop).
+- [x] `exporter.py`: a background daemon thread, so it works in both sync and async apps (a bare `asyncio.Queue` only works inside a running event loop).
   - **Queue:** `collections.deque(maxlen=10_000)` with a lock and condition variable. When full, the oldest event is dropped automatically, and `dropped_events_total` is incremented. It never blocks and never raises into user code.
   - **Flushing:** every `N` events or `T` seconds; `flush(timeout)`/`shutdown()` plus an `atexit` hook.
   - **Fork safety:** `os.register_at_fork(after_in_child=...)` restarts the exporter thread in child processes (gunicorn, multiprocessing).
   - **Transport:** gzip, Bearer API key, and full-jitter exponential backoff on 5xx/429/connection errors that honors `Retry-After`. Retrying is safe because `event_id` is idempotent.
-- [ ] `tracing.py`: decorators and context managers for sync and async functions.
+- [x] `tracing.py`: decorators and context managers for sync and async functions.
   - **Propagation:** `contextvars` carries trace context. It propagates automatically across `asyncio` tasks. It does **not** propagate into `ThreadPoolExecutor`, so provide `tracevault.wrap(fn)` (`copy_context().run`) and test both cases.
   - **Errors:** an exception sets `status=ERROR` plus `error_type`/`error_message`, then is re-raised unchanged.
-- [ ] Simulator (`packages/simulator`):
+- [x] Simulator (`packages/simulator`):
   - **No decorators, no sleeping.** It builds span events directly with synthetic, back-dated timestamps.
   - Sends via the SDK exporter (`--mode http`) or calls `process_batch()` directly (`--mode direct`).
   - **Deterministic:** the seed comes from `sha256(date)`. Python's built-in `hash()` is randomized per process, so it can't be used. All IDs come from the seeded RNG. The same date always produces byte-identical events.
@@ -391,8 +391,8 @@ Gold is fully rebuilt on every run. That takes seconds at this scale, and it avo
     - incident windows (~2/week) with latency ×3–5, error and `TIMEOUT` spikes, and runaway tool loops (5–8 calls)
 
     Rate limits and timeouts are recorded as **span data** (`error_type=RateLimitError`) and never actually happen against the gateway.
-- [ ] Tests: unit tests plus **Hypothesis** properties (the exporter never duplicates within a process and only drops when full; generated trees are always valid DAGs with consistent timestamps).
-- [ ] **Verification:** `sim --start 2026-01-15 --end 2026-01-15 --dry-run` run twice produces identical output hashes.
+- [x] Tests: unit tests plus **Hypothesis** properties (the exporter never duplicates within a process and only drops when full; generated trees are always valid DAGs with consistent timestamps).
+- [x] **Verification:** `sim --start 2026-01-15 --end 2026-01-15 --dry-run` run twice produces identical output hashes.
 
 ### Stage 3: Ingestion Gateway, Committer & Bronze (Days 12–17)
 **Goal:** Safe ingest with explicit, tested delivery semantics.
