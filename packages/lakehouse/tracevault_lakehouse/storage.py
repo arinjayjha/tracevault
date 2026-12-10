@@ -10,6 +10,7 @@ import gzip
 import json
 import os
 from collections.abc import Iterable, Iterator
+from typing import Any
 
 import fsspec
 from fsspec.implementations.local import LocalFileSystem
@@ -22,7 +23,7 @@ def filesystem(url: str) -> tuple[fsspec.AbstractFileSystem, str]:
     return fs, path
 
 
-def write_jsonl_gz(url: str, records: Iterable[dict]) -> int:
+def write_jsonl_gz(url: str, records: Iterable[dict[str, Any]]) -> int:
     fs, path = filesystem(url)
     payload = "".join(json.dumps(r, separators=(",", ":"), default=str) + "\n" for r in records)
     data = gzip.compress(payload.encode("utf-8"))
@@ -40,7 +41,7 @@ def write_jsonl_gz(url: str, records: Iterable[dict]) -> int:
     return len(data)
 
 
-def read_jsonl_gz(fs: fsspec.AbstractFileSystem, path: str) -> Iterator[dict]:
+def read_jsonl_gz(fs: fsspec.AbstractFileSystem, path: str) -> Iterator[dict[str, Any]]:
     with fs.open(path, "rb") as fh:
         for line in gzip.decompress(fh.read()).splitlines():
             if line.strip():

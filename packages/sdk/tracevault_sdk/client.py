@@ -49,7 +49,8 @@ class TraceVaultClient:
         body = gzip.compress(json.dumps(payload, separators=(",", ":")).encode())
         resp = self._http.post(self._url, content=body)
         resp.raise_for_status()
-        return resp.json()
+        data: dict[str, Any] = resp.json()
+        return data
 
     def close(self) -> None:
         self._http.close()

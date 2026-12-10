@@ -13,7 +13,7 @@ from typing import Any
 
 import duckdb
 from pyiceberg.catalog import Catalog
-from pyiceberg.expressions import AlwaysTrue, GreaterThan
+from pyiceberg.expressions import AlwaysTrue, BooleanExpression, GreaterThan, Reference
 
 from tracevault_lakehouse.bronze import IDENTIFIER
 
@@ -50,7 +50,9 @@ def load_bronze(catalog: Catalog, con: duckdb.DuckDBPyConnection, full: bool = F
         watermark = scalar(con, f"SELECT max(committed_at) FROM {MIRROR}")
 
     table = catalog.load_table(IDENTIFIER)
-    row_filter = GreaterThan("committed_at", watermark.isoformat()) if watermark else AlwaysTrue()
+    row_filter: BooleanExpression = AlwaysTrue()
+    if watermark is not None:
+        row_filter = GreaterThan(term=Reference("committed_at"), value=watermark.isoformat())
     reader = table.scan(row_filter=row_filter).to_arrow_batch_reader()
     con.register("bronze_batch", reader)
     try:
