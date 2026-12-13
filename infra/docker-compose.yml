@@ -1,6 +1,7 @@
 # TraceVault — Full Mode local infrastructure.
 # Start with `make up` (waits until everything is healthy and the init jobs have finished).
-# Gateway and committer services are added in Stage 3.
+# Services: SeaweedFS + Postgres + Lakekeeper (+ init jobs), then the TraceVault gateway and the
+# single committer, built from infra/Dockerfile.
 
 name: tracevault
 
@@ -9,6 +10,25 @@ x-lakekeeper-env: &lakekeeper-env
   LAKEKEEPER__PG_DATABASE_URL_READ: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgres
   LAKEKEEPER__PG_DATABASE_URL_WRITE: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgres
   RUST_LOG: info
+
+x-tracevault-app: &tracevault-app
+  build:
+    context: ..
+    dockerfile: infra/Dockerfile
+  image: tracevault-app:dev
+  environment:
+    TRACEVAULT_MODE: full
+    LAKEKEEPER_URI: http://lakekeeper:8181/catalog
+    LAKEKEEPER_WAREHOUSE: ${LAKEKEEPER_WAREHOUSE}
+    S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+    S3_SECRET_KEY: ${S3_SECRET_KEY}
+    S3_REGION: ${S3_REGION}
+    TRACEVAULT_S3_ENDPOINT: http://seaweedfs:8333
+    TRACEVAULT_PG_DSN: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/postgres
+    TRACEVAULT_API_KEYS: ${TRACEVAULT_API_KEYS}
+    TRACEVAULT_IP_HASH_SALT: ${TRACEVAULT_IP_HASH_SALT}
+    TRACEVAULT_COMMIT_INTERVAL_S: ${TRACEVAULT_COMMIT_INTERVAL_S}
+    TRACEVAULT_MAINTENANCE_INTERVAL_S: ${TRACEVAULT_MAINTENANCE_INTERVAL_S:-86400}
 
 services:
   seaweedfs:
@@ -49,6 +69,8 @@ services:
     image: postgres:17
     environment:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    ports:
+      - "127.0.0.1:5433:5432"   # host-side commands take the committer's advisory lock here
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
@@ -102,6 +124,43 @@ services:
       storage-init:
         condition: service_completed_successfully
     restart: "no"
+
+
+  bronze-migrate:
+    <<: *tracevault-app
+    command: ["tracevault-ingest", "migrate"]
+    depends_on:
+      lakekeeper-init:
+        condition: service_completed_successfully
+    restart: "no"
+
+  gateway:
+    <<: *tracevault-app
+    command: ["uvicorn", "tracevault_ingest.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
+      interval: 3s
+      timeout: 6s
+      retries: 20
+      start_period: 5s
+    depends_on:
+      bronze-migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  committer:
+    <<: *tracevault-app
+    command: ["tracevault-ingest", "committer"]
+    ports:
+      - "9101:9101"   # Prometheus metrics
+    depends_on:
+      bronze-migrate:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   seaweedfs-data:

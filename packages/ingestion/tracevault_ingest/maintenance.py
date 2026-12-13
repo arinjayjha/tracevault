@@ -1,7 +1,11 @@
 """Lakehouse maintenance: retention, small-file compaction and snapshot expiry.
 
-Runs under the committer lock, so it never races an append (Iceberg would reject one of the two
-commits, or worse, a rewrite could drop rows appended meanwhile).
+The lakehouse part runs under the committer lock, so it never races an append (Iceberg would
+reject one of the two commits, or worse, a rewrite could drop rows appended meanwhile). The
+Full-mode committer service holds that lock for life, so it calls `maintain_lakehouse` itself
+every `maintenance_interval_s`; `run_maintenance` (Lite, ad hoc) takes the lock first.
+The DuckDB raw mirror is a host-side file the service can't see and needs no committer lock:
+`expire_mirror` trims it separately.
 
 - Retention (default 30 days, by `start_time`): Bronze rows, landing/processed and DLQ files
   (by their dt= partition), and the DuckDB raw mirror. landing/pending is never touched: those
@@ -19,6 +23,7 @@ commits, or worse, a rewrite could drop rows appended meanwhile).
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -150,6 +155,37 @@ def _expire_mirror(settings: Settings, cutoff: datetime) -> int:
         return int(n[0][0])
 
 
+def _cutoff(now: datetime, retention_days: int) -> datetime:
+    return _midnight((now - timedelta(days=retention_days)).date())
+
+
+def maintain_lakehouse(
+    settings: Settings,
+    table: Table,
+    *,
+    now: datetime | None = None,
+    retention_days: int = 30,
+    snapshot_max_age_days: int = 7,
+    min_files_to_compact: int = 8,
+) -> MaintenanceResult:
+    """Bronze, landing/processed and DLQ. The caller must hold the committer lock."""
+    now = now or datetime.now(UTC)
+    cutoff = _cutoff(now, retention_days)
+    deleted = _expire_bronze(table, cutoff)
+    compacted = _compact(table, min_files_to_compact)
+    expired = _expire_snapshots(table, now - timedelta(days=snapshot_max_age_days))
+    landing_dirs = _delete_old_dt_dirs(f"{settings.landing_root}/processed", cutoff.date())
+    dlq_dirs = _delete_old_dt_dirs(settings.dlq_root, cutoff.date())
+    return MaintenanceResult(deleted, compacted, expired, landing_dirs, dlq_dirs, 0)
+
+
+def expire_mirror(
+    settings: Settings, *, now: datetime | None = None, retention_days: int = 30
+) -> int:
+    """Delete mirror rows past retention (same cutoff as Bronze). No committer lock needed."""
+    return _expire_mirror(settings, _cutoff(now or datetime.now(UTC), retention_days))
+
+
 def run_maintenance(
     settings: Settings,
     catalog: Catalog,
@@ -159,14 +195,16 @@ def run_maintenance(
     snapshot_max_age_days: int = 7,
     min_files_to_compact: int = 8,
 ) -> MaintenanceResult:
+    """Everything: the lakehouse under the committer lock, then the DuckDB mirror."""
     now = now or datetime.now(UTC)
-    cutoff = _midnight((now - timedelta(days=retention_days)).date())
     with committer_lock(settings):
-        table = catalog.load_table(IDENTIFIER)
-        deleted = _expire_bronze(table, cutoff)
-        compacted = _compact(table, min_files_to_compact)
-        expired = _expire_snapshots(table, now - timedelta(days=snapshot_max_age_days))
-        landing_dirs = _delete_old_dt_dirs(f"{settings.landing_root}/processed", cutoff.date())
-        dlq_dirs = _delete_old_dt_dirs(settings.dlq_root, cutoff.date())
-        mirror_rows = _expire_mirror(settings, cutoff)
-    return MaintenanceResult(deleted, compacted, expired, landing_dirs, dlq_dirs, mirror_rows)
+        result = maintain_lakehouse(
+            settings,
+            catalog.load_table(IDENTIFIER),
+            now=now,
+            retention_days=retention_days,
+            snapshot_max_age_days=snapshot_max_age_days,
+            min_files_to_compact=min_files_to_compact,
+        )
+    mirror_rows = expire_mirror(settings, now=now, retention_days=retention_days)
+    return dataclasses.replace(result, mirror_rows_deleted=mirror_rows)

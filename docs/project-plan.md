@@ -396,8 +396,8 @@ Gold is fully rebuilt on every run. That takes seconds at this scale, and it avo
 
 ### Stage 3: Ingestion Gateway, Committer & Bronze (Days 12–17)
 **Goal:** Safe ingest with explicit, tested delivery semantics.
-- [ ] `processing.py` `process_batch(raw: bytes) -> BatchResult` is shared by the HTTP path and the direct path, so the daily refresh exercises the same validation code as production.
-- [ ] `app.py` (one uvicorn worker; async handlers; blocking storage I/O moved to the thread pool):
+- [x] `processing.py` `process_batch(raw: bytes) -> BatchResult` is shared by the HTTP path and the direct path, so the daily refresh exercises the same validation code as production.
+- [x] `app.py` (one uvicorn worker; async handlers; blocking storage I/O moved to the thread pool):
   - **Limits:** Bearer auth, 5 MB compressed body, **20 MB decompressed cap** (protection against gzip bombs), ≤ 1,000 events per batch.
   - **Gzip decoding** in middleware, since FastAPI doesn't decode gzip request bodies on its own.
   - **Per-event validation:** returns `202 {accepted, rejected:[{index, error}]}`. One bad event never drops the batch.
@@ -405,21 +405,21 @@ Gold is fully rebuilt on every run. That takes seconds at this scale, and it avo
   - **Backpressure:**
     - `429` + `Retry-After` when the `pending/` backlog (count or age, cached for 5 s) passes a threshold.
     - `503` if the landing write fails.
-- [ ] `committer.py`: the single-instance lock, cycle, `committed_at` rule, `pending/`→`processed/` move, and crash recovery described in §2; `/metrics` on `:9101`.
-- [ ] `maintenance.py`:
+- [x] `committer.py`: the single-instance lock, cycle, `committed_at` rule, `pending/`→`processed/` move, and crash recovery described in §2; `/metrics` on `:9101`.
+- [x] `maintenance.py`:
   - **Snapshot expiry** (> 7 days) and **small-file compaction**. Check what the pinned PyIceberg version supports; if needed, fall back to an `overwrite` rewrite of each partition.
   - **30-day retention** on Bronze (`table.delete(...)`), landing `processed/`, the DLQ, and the raw mirror.
-- [ ] `/health` checks the catalog and object store. `/metrics` uses `prometheus-client`:
+- [x] `/health` checks the catalog and object store. `/metrics` uses `prometheus-client`:
   - Gateway: `events_accepted_total`, `events_rejected_total`, `dlq_records_total`
   - Committer: `committer_backlog_files`, `iceberg_commit_duration_seconds` (histogram)
-- [ ] CLI commands: `migrate`, `commit-once`, `replay-dlq` (inspect, fix, re-submit), and `backfill` (re-commit from `processed/`, deduplicated via `landing_file`).
-- [ ] **Tests:**
+- [x] CLI commands: `migrate`, `commit-once`, `replay-dlq` (inspect, fix, re-submit), and `backfill` (re-commit from `processed/`, deduplicated via `landing_file`).
+- [x] **Tests:**
   - corrupt / oversized / gzip-bomb / unauthorized requests
   - 429 backpressure
   - **two committers running at once** (the second must exit)
   - **crash recovery** (kill the committer after the Iceberg append but before the move → restart → Bronze row count unchanged, file moved)
   - Lite-mode integration tests in `ci.yml`; Full-mode tests in `full-mode-integration.yml`
-- [ ] **Verification:** in Full mode, simulator → gateway → committer → data in SeaweedFS and Lakekeeper → reconciliation counts match.
+- [x] **Verification:** in Full mode, simulator → gateway → committer → data in SeaweedFS and Lakekeeper → reconciliation counts match.
 
 ### Stage 4: Loader, Medallion Transformations & Data Quality (Days 18–22)
 **Goal:** Clean, tested, contracted marts.

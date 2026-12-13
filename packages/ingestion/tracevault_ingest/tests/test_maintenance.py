@@ -2,13 +2,24 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import threading
+import time
 from datetime import UTC, datetime, timedelta
 
 import duckdb
 import pytest
 
-from tracevault_ingest.committer import CommitterLocked, commit_drain, commit_once, committer_lock
+from tracevault_ingest.cli import main as ingest_cli
+from tracevault_ingest.committer import (
+    CommitterLocked,
+    CommitterMetrics,
+    commit_drain,
+    commit_once,
+    committer_lock,
+    run_service,
+)
 from tracevault_ingest.maintenance import run_maintenance
 from tracevault_ingest.processing import process_batch
 from tracevault_lakehouse.bronze import IDENTIFIER, WATERMARK_PROPERTY, migrate
@@ -176,3 +187,46 @@ def test_maintenance_waits_for_the_committer_lock(env):
     settings, catalog = env
     with committer_lock(settings), pytest.raises(CommitterLocked):
         run_maintenance(settings, catalog, now=NOW)
+
+
+# ------------------------------------------------------------------ Full mode: the service does it
+
+
+def test_the_committer_service_runs_maintenance_while_it_holds_the_lock(env):
+    """The service holds the lock for life, so it must run lakehouse maintenance itself."""
+    settings, catalog = env
+    now = datetime.now(UTC)
+    land(settings, now - timedelta(days=40))
+    land(settings, now - timedelta(days=2))
+    svc = dataclasses.replace(settings, commit_interval_s=0.05, maintenance_interval_s=3600)
+    metrics, stop = CommitterMetrics(), threading.Event()
+    worker = threading.Thread(target=run_service, args=(svc, catalog, stop, metrics))
+    worker.start()
+    try:
+        deadline = time.monotonic() + 15
+        while metrics.value("maintenance_runs_total") < 1 and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        stop.set()
+        worker.join(10)
+    assert metrics.value("maintenance_runs_total") == 1  # once per interval, not every cycle
+    rows = table(catalog).scan().to_arrow()
+    assert rows.num_rows == 3  # the 40-day-old trace was committed, then expired
+    assert min(rows.column("start_time").to_pylist()) >= now - timedelta(days=30)
+
+
+def test_cli_maintain_trims_the_mirror_when_the_service_holds_the_lock(env, capsys):
+    settings, catalog = env
+    land(settings, datetime.now(UTC) - timedelta(days=40))
+    commit_drain(settings, catalog)
+    with mirror(settings) as con:
+        load_bronze(catalog, con)
+
+    with committer_lock(settings):  # stands in for the committer container
+        assert ingest_cli(["maintain"]) == 0
+
+    out = capsys.readouterr().out
+    assert "committer service" in out and "mirror rows deleted: 3" in out
+    with mirror(settings) as con:
+        assert con.execute("SELECT count(*) FROM raw.bronze_spans").fetchall()[0][0] == 0
+    assert table(catalog).scan().to_arrow().num_rows == 3  # Bronze is the service's job

@@ -140,6 +140,9 @@ class CommitterMetrics:
             "Pending files found already committed and moved",
             registry=self.registry,
         )
+        self.maintenance_runs = Counter(
+            "maintenance_runs", "Lakehouse maintenance runs by the service", registry=self.registry
+        )
 
     def value(self, name: str) -> float:
         got = self.registry.get_sample_value(name)
@@ -313,8 +316,13 @@ def run_service(
     settings: Settings, catalog: Catalog, stop: threading.Event, metrics: CommitterMetrics
 ) -> None:
     """Long-running committer (Full mode Compose service): hold the lock for life, recover once,
-    then drain every `commit_interval_s` seconds until `stop` is set."""
+    then drain every `commit_interval_s` seconds until `stop` is set. It also runs lakehouse
+    maintenance every `maintenance_interval_s` (first right after startup's drain): nothing
+    else can, because maintenance needs the lock this service never releases."""
+    from tracevault_ingest.maintenance import maintain_lakehouse  # imports this module
+
     roots = _roots(settings)
+    next_maintenance = time.monotonic()
     with committer_lock(settings) as lock:
         table = catalog.load_table(IDENTIFIER)
         _recover(roots, table, metrics)
@@ -326,10 +334,16 @@ def run_service(
                         log.info("committed %d events from %d files", res.events, res.files)
                     if res.files == 0 or stop.is_set():
                         break
+                if settings.maintenance_interval_s > 0 and time.monotonic() >= next_maintenance:
+                    next_maintenance = time.monotonic() + settings.maintenance_interval_s
+                    lock.verify()
+                    table.refresh()
+                    log.info("maintenance: %s", maintain_lakehouse(settings, table))
+                    metrics.maintenance_runs.inc()
             except CommitterLocked:
                 raise
             except Exception:
-                log.exception("commit cycle failed; retrying next interval")
+                log.exception("commit cycle or maintenance failed; retrying next interval")
             stop.wait(settings.commit_interval_s)
 
 

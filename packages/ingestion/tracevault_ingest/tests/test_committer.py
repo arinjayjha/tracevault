@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import os
 import threading
 import time
 from datetime import UTC, datetime
@@ -197,15 +196,17 @@ def test_service_refuses_to_start_when_another_committer_runs(env):
 
 # ------------------------------------------------------------------ Full mode lock (Postgres)
 
-full_mode = pytest.mark.skipif(
-    os.environ.get("TRACEVAULT_FULL_TESTS") != "1",
-    reason="needs `make up` (Postgres); set TRACEVAULT_FULL_TESTS=1",
-)
+
+@pytest.fixture
+def pg_lock(lite_env, monkeypatch):
+    """Full-mode settings with a test-only lock id: the committer container holds the real one."""
+    monkeypatch.setattr(committer_module, "LOCK_ID", committer_module.LOCK_ID - 1)
+    return dataclasses.replace(lite_env, mode="full")
 
 
-@full_mode
-def test_postgres_advisory_lock_admits_one_committer(lite_env):
-    full = dataclasses.replace(lite_env, mode="full")
+@pytest.mark.full
+def test_postgres_advisory_lock_admits_one_committer(pg_lock):
+    full = pg_lock
     with committer_lock(full) as handle:
         handle.verify()
         with pytest.raises(CommitterLocked), committer_lock(full):
@@ -214,11 +215,11 @@ def test_postgres_advisory_lock_admits_one_committer(lite_env):
         pass
 
 
-@full_mode
-def test_postgres_lock_loss_is_detected_before_the_next_commit(lite_env):
+@pytest.mark.full
+def test_postgres_lock_loss_is_detected_before_the_next_commit(pg_lock):
     import psycopg
 
-    full = dataclasses.replace(lite_env, mode="full")
+    full = pg_lock
     with committer_lock(full) as handle:
         with psycopg.connect(full.pg_dsn, autocommit=True) as admin:
             admin.execute(

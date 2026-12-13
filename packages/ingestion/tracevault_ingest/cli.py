@@ -30,7 +30,7 @@ from tracevault_ingest.committer import (
     run_service,
 )
 from tracevault_ingest.dlq import export_dlq, inspect_dlq, submit_events
-from tracevault_ingest.maintenance import run_maintenance
+from tracevault_ingest.maintenance import expire_mirror, run_maintenance
 from tracevault_lakehouse.bronze import migrate
 from tracevault_lakehouse.catalog import get_catalog
 from tracevault_lakehouse.settings import load_settings
@@ -118,13 +118,22 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "committer":
             _serve(settings, catalog, args.metrics_port)
         elif args.cmd == "maintain":
-            m = run_maintenance(
-                settings,
-                catalog,
-                retention_days=args.retention_days,
-                snapshot_max_age_days=args.snapshot_days,
-                min_files_to_compact=args.min_files,
-            )
+            try:
+                m = run_maintenance(
+                    settings,
+                    catalog,
+                    retention_days=args.retention_days,
+                    snapshot_max_age_days=args.snapshot_days,
+                    min_files_to_compact=args.min_files,
+                )
+            except CommitterLocked:
+                n = expire_mirror(settings, retention_days=args.retention_days)
+                print(
+                    "the committer lock is held, normally by the committer service, which runs "
+                    f"lakehouse maintenance itself every {settings.maintenance_interval_s:.0f}s; "
+                    f"trimmed the local DuckDB mirror only. mirror rows deleted: {n}"
+                )
+                return 0
             print(
                 f"bronze rows deleted: {m.bronze_rows_deleted}, partitions compacted: "
                 f"{m.compacted_partitions}, snapshots expired: {m.expired_snapshots}, "

@@ -11,7 +11,7 @@ GATEWAY_PORT ?= 8000
 DBT_ARGS := --project-dir packages/transform --profiles-dir packages/transform
 WEB_DATA := apps/web/public/data
 
-.PHONY: help up down nuke ps logs check-hosts spike-lite spike-full spike lint typecheck fmt test \
+.PHONY: help up down nuke ps logs check-hosts spike-lite spike-full spike lint typecheck fmt test test-full maintain \
 	migrate gateway emit commit load dbt export skeleton clean-data \
 	web-install web-data web-dev web-build web-test ci deploy web-test-live sim sim-check demo-data
 
@@ -22,11 +22,21 @@ infra/.env:
 	cp infra/.env.example infra/.env
 
 up: infra/.env ## Start Full Mode infra and wait until healthy + initialized
+	@# bronze-migrate, gateway and committer share one image: build it once (parallel builds of
+	@# the same tag collide with "image already exists"), then start without rebuilding.
+	$(COMPOSE) build bronze-migrate
 	$(COMPOSE) up -d
-	@# `up --wait` treats finished one-shot init jobs as failures, so wait on the last one explicitly
+	@# `up --wait` treats finished one-shot init jobs as failures, so wait on each one explicitly
 	@# (storage-init must already have succeeded, because lakekeeper-init depends on it).
-	@code=$$(docker wait $$($(COMPOSE) ps -a -q lakekeeper-init)); \
-	if [ "$$code" != "0" ]; then $(COMPOSE) logs lakekeeper-init; echo "lakekeeper-init failed (exit $$code)"; exit 1; fi
+	@for job in lakekeeper-init bronze-migrate; do \
+	  code=$$(docker wait $$($(COMPOSE) ps -a -q $$job)); \
+	  if [ "$$code" != "0" ]; then $(COMPOSE) logs $$job; echo "$$job failed (exit $$code)"; exit 1; fi; \
+	done
+	@for i in $$(seq 1 60); do \
+	  curl -fsS http://localhost:8000/health >/dev/null 2>&1 && break; \
+	  if [ $$i = 60 ]; then $(COMPOSE) logs gateway; echo "gateway not healthy"; exit 1; fi; sleep 2; \
+	done
+	@echo "Gateway: http://localhost:8000 | Committer metrics: http://localhost:9101/metrics"
 	@echo "S3: http://localhost:8333 | Filer UI: http://localhost:8888 | Lakekeeper UI: http://localhost:8181/ui"
 
 down: ## Stop infra (keeps data volumes)
@@ -65,8 +75,14 @@ fmt: ## Auto-format
 	$(UV) run ruff format .
 	$(UV) run ruff check --fix .
 
-test: ## Run Python tests
+test: ## Run Python tests (Lite mode; Full-mode tests excluded)
 	$(UV) run pytest
+
+test-full: infra/.env check-hosts ## Full-mode integration tests against the Docker stack (run `make up` first)
+	set -a; source infra/.env; set +a; TRACEVAULT_FULL_TESTS=1 $(UV) run pytest -m full -p no:randomly -v
+
+maintain: ## Retention, compaction and snapshot expiry (Bronze, landing, DLQ, DuckDB mirror)
+	$(UV) run tracevault-ingest maintain
 
 # ---------------------------------------------------------------- pipeline (walking skeleton)
 

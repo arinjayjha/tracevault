@@ -68,7 +68,9 @@ uv run tracevault-sim --days 1 --mode http --endpoint http://localhost:8000
 uv run tracevault-sim --start 2026-01-15 --dry-run       # hashes only
 ```
 
-## Full Mode (Docker: SeaweedFS + Postgres + Lakekeeper)
+## Full Mode (Docker: SeaweedFS + Postgres + Lakekeeper + gateway + committer)
+The gateway (`:8000`) and the committer service (metrics on `:9101`) run as containers built
+from `infra/Dockerfile`; landing files and the DLQ live in SeaweedFS, Bronze in Lakekeeper.
 Lakekeeper gives every client the S3 endpoint `http://seaweedfs:8333`. Inside Docker that name
 resolves automatically; on your machine it must point to localhost (one time):
 
@@ -81,10 +83,32 @@ make check-hosts
 (Linux/macOS: only the second line. CI does the same in its workflow.)
 
 ```bash
-make up          # SeaweedFS + Postgres + Lakekeeper, initialized and healthy
+make up          # build the app image, start everything, wait for init jobs + gateway health
+make test-full   # simulator -> gateway -> committer -> Bronze, reconciled against the labels
 make spike       # Stage 0 integration spike (Lite + Full mode)
 make down        # stop (keeps data); `make nuke` also deletes volumes
+uv run tracevault-sim --days 1 --mode http --api-key dev-key   # send traffic to the stack
 ```
+The same checks run nightly in `.github/workflows/full-mode-integration.yml`.
+
+## Operating the ingest side
+Delivery is at-least-once from the SDK and exactly-once into Bronze: one committer at a time
+(Postgres advisory lock in Full mode, a file lock in Lite), and a crash between the Iceberg
+append and the `pending/` → `processed/` move is recovered by `landing_file`. Silver
+deduplicates on `event_id`.
+
+| Command | What it does |
+| :--- | :--- |
+| `tracevault-ingest commit-once` / `commit-drain` | one cycle / until `landing/pending` is empty |
+| `tracevault-ingest committer` | long-running service; maintenance every `TRACEVAULT_MAINTENANCE_INTERVAL_S` (24 h) |
+| `tracevault-ingest maintain` | 30-day retention, small-file compaction, snapshot expiry (> 7 days); while the service runs it only trims the local DuckDB mirror |
+| `tracevault-ingest backfill [--dt D]` | re-commit `processed/` files missing from Bronze (idempotent) |
+| `tracevault-ingest replay-dlq inspect` | DLQ records by reason and API key |
+| `tracevault-ingest replay-dlq export --out F` / `submit F` | export rejected events, fix them, re-submit |
+
+Exit code 2 means another committer holds the lock. The gateway answers `429` + `Retry-After`
+when the backlog in `landing/pending` is too large or too old (the committer is behind), and
+`503` when the landing write fails; nothing is acknowledged in either case.
 
 ## Deploying the dashboard
 Git auto-deploys are off; production is always a prebuilt output that includes the data:

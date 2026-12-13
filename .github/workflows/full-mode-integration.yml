@@ -1,0 +1,50 @@
+name: full-mode-integration
+
+# Full Mode (Docker: SeaweedFS + Lakekeeper + Postgres + gateway + committer) is too slow for
+# every push, so it runs nightly and on demand. Stage 3 check: simulator -> gateway container ->
+# committer container -> Bronze in Lakekeeper/SeaweedFS, reconciled against the labels.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: full-mode-integration
+  cancel-in-progress: false
+
+jobs:
+  full-mode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Python deps
+        run: uv sync --locked
+
+      # Lakekeeper hands every client the S3 endpoint http://seaweedfs:8333 (README: Full Mode
+      # host setup), so the runner must resolve that name like the containers do.
+      - name: Resolve seaweedfs on the runner
+        run: |
+          echo "127.0.0.1 seaweedfs" | sudo tee -a /etc/hosts
+          make check-hosts
+
+      - name: Start the Full Mode stack (builds the app image)
+        run: make up
+
+      - name: Full Mode integration tests
+        run: make test-full
+
+      - name: Service logs on failure
+        if: failure()
+        run: make ps && docker compose --env-file infra/.env -f infra/docker-compose.yml logs --no-color
+
+      - name: Tear down
+        if: always()
+        run: make nuke

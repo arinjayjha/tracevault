@@ -78,4 +78,6 @@ check_untyped_defs = true
 
 [tool.pytest.ini_options]
 testpaths = ["packages"]
-addopts = "-ra --import-mode=importlib"
+# `-m "not full"` keeps the default run Docker-free; `make test-full` passes its own -m (last wins).
+addopts = "-ra --import-mode=importlib -m 'not full'"
+markers = ["full: needs the Full-mode Docker stack (make up); run with `make test-full`"]

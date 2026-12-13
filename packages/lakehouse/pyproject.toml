@@ -9,6 +9,7 @@ dependencies = [
     "pyiceberg[pyarrow,sql-sqlite,pyiceberg-core]>=0.12,<0.13",
     "duckdb>=2.0,<3",
     "fsspec>=2025.1",
+    "s3fs>=2025.1",  # Full mode: landing + DLQ on SeaweedFS
 ]
 
 [project.scripts]

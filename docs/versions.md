@@ -113,3 +113,45 @@ only the standard library and the workspace packages.
   arrives in Stage 4; the simulator switches two agents to v2 then.
 - Added `trace_retrieval` (RETRIEVAL spans) and `span()` context manager alongside the three
   decorators, plus `redact_pii` as a ready-made client-side redaction hook.
+
+## Stage 3 additions (2026-12-13)
+New pins: `prometheus-client` 0.26, `psycopg[binary]` 3.3.10, `s3fs`/`fsspec` 2026.9.0,
+app image `python:3.12-slim` + uv 0.13.13 (`infra/Dockerfile`).
+
+25. **PyIceberg 0.12 `append`/`overwrite` accept a `RecordBatchReader`, but not for partitioned
+    tables** (it raises). Bronze is day-partitioned, so a cycle builds one Arrow table per landing
+    file and `concat_tables` them; the cycle is capped by `max_events_per_cycle` instead.
+26. **No rewrite-data-files action, and `dynamic_partition_overwrite` rejects `day()`
+    transforms.** Compaction reads a day partition and writes it back with
+    `overwrite(rows, overwrite_filter=<that day>)` in one transaction (checked on Lakekeeper/S3:
+    2 files -> 1, row count unchanged).
+27. **`expire_snapshots().by_ids(...).commit()` removes metadata only**; orphaned data files stay
+    in the object store (no orphan-file cleanup in PyIceberg 0.12).
+28. **s3fs needs explicit config for SeaweedFS:** path-style addressing, checksums
+    `when_required` (as for aws-cli, finding 6) and **no listing cache**, or the committer and the
+    backlog check miss new landing files. Set once via `fsspec.config.conf["s3"]`.
+29. **Postgres advisory locks are per connection**, so the committer keeps the connection open for
+    its lifetime and checks `pg_locks` before every append: if the session was killed, it stops
+    instead of appending after a successor took over.
+30. **The committer service holds the lock for life, so nothing else can run maintenance.** The
+    service runs it itself every `TRACEVAULT_MAINTENANCE_INTERVAL_S` (24 h); `maintain` on the
+    host then only trims the DuckDB mirror, which needs no committer lock.
+31. **Mirror retention can't cause duplicate loads** even though it can delete the row holding
+    `max(committed_at)`: every surviving mirror row is at or below the new watermark, and the rows
+    above it were deleted from Bronze with the same cutoff (regression test in
+    `test_maintenance.py`). No separate loader state table needed.
+32. **Compose builds of one image tag from several services race** ("image already exists"):
+    `make up` builds it once via `bronze-migrate`, then starts everything.
+33. **Full-mode tests share a long-lived stack**, so they use a fresh simulator seed per run and
+    count only rows/DLQ records received after the test started. The Postgres lock tests use a
+    different lock id, since the committer container holds the real one.
+34. **Committer at 30-day scale (Lite, 404,551 spans):** `commit-drain` 8.9 s, **peak RSS
+    0.38 GB** (was 0.63 GB in finding 22: per-file Arrow tables instead of one Python list per
+    cycle). Peak is bounded by `max_events_per_cycle` (50k), not by the backlog. `maintain` 0.8 s.
+    The loader (1.0 GB) is still unstreamed: Stage 4.
+
+## Deviations in Stage 3
+- **Gzip is decoded in the handler, not a middleware**: one streaming `zlib` call capped at
+  20 MB decompressed, after the 5 MB compressed check; same protection, no extra layer.
+- **Maintenance runs inside the committer service** in Full mode (finding 30), not as a separate
+  scheduled job.
