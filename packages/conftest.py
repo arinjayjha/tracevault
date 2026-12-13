@@ -26,6 +26,8 @@ def lite_env(tmp_path, monkeypatch) -> Settings:
     """Lite mode with all data (landing, DLQ, warehouse) under a fresh tmp dir."""
     monkeypatch.setenv("TRACEVAULT_MODE", "lite")
     monkeypatch.setenv("TRACEVAULT_DATA_DIR", str(tmp_path))
+    # The Makefile exports this pointing at the repo's .data/: never let a test touch that.
+    monkeypatch.setenv("TRACEVAULT_DUCKDB_PATH", str(tmp_path / "warehouse.duckdb"))
     monkeypatch.setenv("TRACEVAULT_API_KEYS", "dev-key")
     return load_settings()
 
