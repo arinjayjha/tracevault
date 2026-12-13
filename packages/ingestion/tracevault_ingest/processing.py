@@ -30,6 +30,7 @@ class BatchResult:
     rejected: list[dict[str, Any]] = field(default_factory=list)
     landing_file: str | None = None
     dlq_file: str | None = None
+    dlq_records: int = 0
 
     def response(self) -> dict[str, Any]:
         return {"accepted": self.accepted, "rejected": self.rejected}
@@ -39,15 +40,26 @@ def _new_file_name() -> str:
     return f"{uuid_utils.uuid7()}.jsonl.gz"  # UUIDv7: names sort by creation time
 
 
+def hash_source_ip(ip: str, salt: str) -> str:
+    """Salted SHA-256: lets you group DLQ records by sender without storing the IP."""
+    return hashlib.sha256(f"{salt}:{ip}".encode()).hexdigest()
+
+
 def _dlq_record(
-    raw: str, reason: Any, index: int | None, now: datetime, source: str | None
+    raw: str,
+    reason: Any,
+    index: int | None,
+    now: datetime,
+    source_ip_hash: str | None,
+    api_key_id: str | None,
 ) -> dict[str, Any]:
     return {
         "raw_body": raw,
         "error_reason": reason,
         "event_index": index,
         "received_at": now.isoformat(),
-        "source_ip_hash": hashlib.sha256(source.encode()).hexdigest() if source else None,
+        "source_ip_hash": source_ip_hash,
+        "api_key_id": api_key_id,  # the key's *name*, never the secret
     }
 
 
@@ -56,7 +68,8 @@ def process_batch(
     settings: Settings,
     *,
     now: datetime | None = None,
-    source: str | None = None,
+    source_ip_hash: str | None = None,
+    api_key_id: str | None = None,
 ) -> BatchResult:
     now = now or datetime.now(UTC)
     day = now.strftime("%Y-%m-%d")
@@ -73,7 +86,9 @@ def process_batch(
             raise ValueError(f"batch has {len(events)} events; max is {MAX_EVENTS_PER_BATCH}")
     except (ValueError, KeyError, TypeError) as exc:
         text = raw.decode("utf-8", errors="replace")
-        dlq.append(_dlq_record(text, f"unparseable batch: {exc}", None, now, source))
+        dlq.append(
+            _dlq_record(text, f"unparseable batch: {exc}", None, now, source_ip_hash, api_key_id)
+        )
         result.rejected.append({"index": None, "error": str(exc)})
         events = []
 
@@ -82,7 +97,8 @@ def process_batch(
             event = SpanEvent.model_validate(item)
         except ValidationError as exc:
             reason = json.loads(exc.json(include_url=False, include_input=False))
-            dlq.append(_dlq_record(json.dumps(item, default=str), reason, i, now, source))
+            raw_item = json.dumps(item, default=str)
+            dlq.append(_dlq_record(raw_item, reason, i, now, source_ip_hash, api_key_id))
             result.rejected.append({"index": i, "error": reason})
             continue
         record = event.model_dump(mode="json")
@@ -98,4 +114,5 @@ def process_batch(
         rel = f"dt={day}/{_new_file_name()}"
         write_jsonl_gz(f"{settings.dlq_root}/{rel}", dlq)
         result.dlq_file = rel
+        result.dlq_records = len(dlq)
     return result

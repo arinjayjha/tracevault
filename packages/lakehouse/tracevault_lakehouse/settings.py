@@ -30,6 +30,12 @@ class Settings:
     s3_region: str
     # Committer
     max_events_per_cycle: int
+    commit_interval_s: float  # service mode: seconds between cycles
+    pg_dsn: str  # Full mode: Postgres used for the single-committer advisory lock
+    # Gateway backpressure: 429 once landing/pending holds too many files or too old a file
+    backpressure_max_files: int
+    backpressure_max_age_s: float
+    backpressure_cache_s: float  # how long one pending/ listing is reused
 
     @property
     def lite(self) -> bool:
@@ -59,4 +65,11 @@ def load_settings() -> Settings:
         s3_secret_key=os.environ.get("S3_SECRET_KEY", ""),
         s3_region=os.environ.get("S3_REGION", "us-east-1"),
         max_events_per_cycle=int(os.environ.get("TRACEVAULT_MAX_EVENTS_PER_CYCLE", "50000")),
+        commit_interval_s=float(os.environ.get("TRACEVAULT_COMMIT_INTERVAL_S", "30")),
+        pg_dsn=os.environ.get(
+            "TRACEVAULT_PG_DSN", "postgresql://postgres:postgres-local@localhost:5433/postgres"
+        ),
+        backpressure_max_files=int(os.environ.get("TRACEVAULT_BACKPRESSURE_MAX_FILES", "5000")),
+        backpressure_max_age_s=float(os.environ.get("TRACEVAULT_BACKPRESSURE_MAX_AGE_S", "900")),
+        backpressure_cache_s=float(os.environ.get("TRACEVAULT_BACKPRESSURE_CACHE_S", "5")),
     )

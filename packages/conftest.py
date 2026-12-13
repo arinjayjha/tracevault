@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import socket
 import threading
 import time
@@ -34,14 +33,13 @@ def lite_env(tmp_path, monkeypatch) -> Settings:
 @pytest.fixture
 def live_gateway(lite_env: Settings) -> Iterator[LiveGateway]:
     """The real FastAPI gateway served by uvicorn on a free local port (in a thread)."""
-    import tracevault_ingest.app as app_module
+    from tracevault_ingest.app import create_app
 
-    importlib.reload(app_module)  # pick up this test's settings + API keys
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     server = uvicorn.Server(
-        uvicorn.Config(app_module.app, host="127.0.0.1", port=port, log_level="warning")
+        uvicorn.Config(create_app(lite_env), host="127.0.0.1", port=port, log_level="warning")
     )
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()

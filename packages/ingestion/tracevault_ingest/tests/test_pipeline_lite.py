@@ -10,10 +10,10 @@ import duckdb
 import pytest
 from fastapi.testclient import TestClient
 
+from tracevault_ingest.app import create_app
 from tracevault_lakehouse.bronze import migrate
 from tracevault_lakehouse.catalog import get_catalog
 from tracevault_lakehouse.loader import load_bronze
-from tracevault_lakehouse.settings import load_settings
 from tracevault_lakehouse.storage import filesystem, list_complete_files, read_jsonl_gz
 from tracevault_sdk.examples.hello_trace import build_trace
 
@@ -21,19 +21,10 @@ AUTH = {"authorization": "Bearer dev-key"}
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
-    monkeypatch.setenv("TRACEVAULT_MODE", "lite")
-    monkeypatch.setenv("TRACEVAULT_DATA_DIR", str(tmp_path))
-    monkeypatch.setenv("TRACEVAULT_API_KEYS", "dev-key")
-    import importlib
-
-    import tracevault_ingest.app as app_module
-
-    importlib.reload(app_module)  # pick up the per-test settings
-    settings = load_settings()
-    catalog = get_catalog(settings)
+def env(lite_env):
+    catalog = get_catalog(lite_env)
     migrate(catalog)
-    return settings, catalog, TestClient(app_module.app)
+    return lite_env, catalog, TestClient(create_app(lite_env))
 
 
 def _batch(events) -> bytes:
