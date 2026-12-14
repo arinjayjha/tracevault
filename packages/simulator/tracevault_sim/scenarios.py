@@ -43,6 +43,11 @@ AGENTS: tuple[Persona, ...] = (
     Persona("sql-analyst-agent", 0.25, "answer_data_question", "run_query"),
 )
 AGENT_NAMES = tuple(a.name for a in AGENTS)
+# Agents on a newer SDK that reports the token breakdown (contract schema_version 2):
+# their LLM spans carry cached_input_tokens / reasoning_tokens. Fixed, so v1 and v2 always
+# coexist in every simulated day.
+V2_AGENTS = frozenset({"research-assistant", "code-review-agent"})
+CACHE_HIT_RATE = 0.6  # of v2 LLM calls that reuse a cached prompt prefix
 
 
 def seeded_rng(seed: str, key: str) -> random.Random:

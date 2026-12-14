@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from tracevault_contracts import MAX_ERROR_MESSAGE_CHARS, MAX_PAYLOAD_CHARS, SpanEvent
+from tracevault_contracts import MAX_ERROR_MESSAGE_CHARS, MAX_PAYLOAD_CHARS, parse_span_event
 from tracevault_sdk import (
     InMemoryExporter,
     SpanType,
@@ -81,7 +81,7 @@ def test_nested_decorators_build_one_trace_with_children_emitted_first(mem):
     assert (llm["input_tokens"], llm["output_tokens"]) == (120, 30)
     assert spans["lookup_order"]["tool_name"] == "lookup_order"
     for e in mem.events:
-        SpanEvent.model_validate(e)  # everything emitted passes the gateway contract
+        parse_span_event(e)  # everything emitted passes the gateway contract
 
 
 def test_each_top_level_call_starts_a_new_trace(mem):
@@ -271,6 +271,57 @@ def test_llm_usage_is_read_from_sdk_style_responses(mem):
 
     call()
     assert (mem.events[0]["input_tokens"], mem.events[0]["output_tokens"]) == (900, 75)
+    assert mem.events[0]["schema_version"] == 1  # no breakdown -> stays v1
+
+
+def test_anthropic_cache_usage_becomes_a_v2_event_with_total_input(mem):
+    """Anthropic's input_tokens excludes cache reads/writes; the contract's input_tokens is the
+    total and cached_input_tokens a subset of it."""
+
+    @trace_llm(provider="anthropic", model="claude-sonnet-5-5")
+    def call() -> Any:
+        usage = SimpleNamespace(
+            input_tokens=100,
+            cache_read_input_tokens=800,
+            cache_creation_input_tokens=50,
+            output_tokens=75,
+        )
+        return SimpleNamespace(usage=usage)
+
+    call()
+    ev = mem.events[0]
+    assert ev["schema_version"] == 2
+    assert (ev["input_tokens"], ev["cached_input_tokens"]) == (950, 800)
+    assert (ev["output_tokens"], ev["reasoning_tokens"]) == (75, None)
+
+
+def test_openai_style_usage_details_become_a_v2_event(mem):
+    @trace_llm(provider="openai", model="some-model")
+    def call() -> Any:
+        return {
+            "usage": {
+                "prompt_tokens": 1000,
+                "completion_tokens": 300,
+                "prompt_tokens_details": {"cached_tokens": 400},
+                "completion_tokens_details": {"reasoning_tokens": 120},
+            }
+        }
+
+    call()
+    ev = mem.events[0]
+    assert ev["schema_version"] == 2
+    assert (ev["input_tokens"], ev["cached_input_tokens"]) == (1000, 400)
+    assert (ev["output_tokens"], ev["reasoning_tokens"]) == (300, 120)
+
+
+def test_set_usage_accepts_the_breakdown(mem):
+    with span("chat", SpanType.LLM_CALL, provider="anthropic", model_name="claude-opus-5-5") as s:
+        s.set_usage(
+            input_tokens=500, output_tokens=200, cached_input_tokens=300, reasoning_tokens=50
+        )
+    ev = mem.events[0]
+    assert ev["schema_version"] == 2
+    assert (ev["cached_input_tokens"], ev["reasoning_tokens"]) == (300, 50)
 
 
 def test_telemetry_failures_never_break_the_host_function():
@@ -293,7 +344,7 @@ def test_unconfigured_sdk_is_a_noop():
 def test_overlong_names_are_truncated_to_a_valid_span(mem):
     with span("n" * 500, SpanType.AGENT_STEP):
         pass
-    SpanEvent.model_validate(mem.events[0])
+    parse_span_event(mem.events[0])
     assert len(mem.events[0]["span_name"]) == 128
 
 

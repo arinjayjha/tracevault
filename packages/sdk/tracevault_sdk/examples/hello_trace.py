@@ -9,16 +9,16 @@ import argparse
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from tracevault_contracts import SpanEvent, SpanStatus, SpanType
+from tracevault_contracts import SpanEventV1, SpanStatus, SpanType
 from tracevault_sdk import SDK_VERSION, TraceVaultClient, new_event_id, new_span_id, new_trace_id
 
 
-def build_trace(now: datetime | None = None) -> list[SpanEvent]:
+def build_trace(now: datetime | None = None) -> list[SpanEventV1]:
     t0 = now or datetime.now(UTC)
     trace_id, root, llm, tool = new_trace_id(), new_span_id(), new_span_id(), new_span_id()
 
-    def span(**fields: Any) -> SpanEvent:
-        return SpanEvent(
+    def span(**fields: Any) -> SpanEventV1:
+        return SpanEventV1(
             event_id=new_event_id(),
             trace_id=trace_id,
             agent_name="support-triage-agent",

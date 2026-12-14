@@ -27,6 +27,8 @@ from tracevault_contracts import (
     MAX_ERROR_MESSAGE_CHARS,
     MAX_PAYLOAD_CHARS,
     SpanEvent,
+    SpanEventV1,
+    SpanEventV2,
     SpanStatus,
     SpanType,
 )
@@ -113,21 +115,52 @@ def _to_json(value: Any) -> str:
     return json.dumps(value, default=str, ensure_ascii=False)
 
 
-def _extract_usage(result: Any) -> tuple[int | None, int | None]:
-    """Token usage from Anthropic-style (input/output_tokens) or OpenAI-style
-    (prompt/completion_tokens) responses, as objects or dicts."""
-    usage = result.get("usage") if isinstance(result, dict) else getattr(result, "usage", None)
+@dataclass(frozen=True)
+class Usage:
+    input_tokens: int | None = None  # total, including cached tokens
+    output_tokens: int | None = None  # total, including reasoning tokens
+    cached_input_tokens: int | None = None
+    reasoning_tokens: int | None = None
+
+
+def _get(obj: Any, name: str) -> Any:
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
+def _int(obj: Any, *names: str) -> int | None:
+    for n in names:
+        v = _get(obj, n) if obj is not None else None
+        if isinstance(v, int) and not isinstance(v, bool):
+            return v
+    return None
+
+
+def _extract_usage(result: Any) -> Usage:
+    """Token usage from Anthropic-style or OpenAI-style responses, as objects or dicts.
+
+    Anthropic: `input_tokens` excludes prompt-cache reads and writes, so the total is
+    input + cache_read + cache_creation, and cache reads are the cached subset.
+    OpenAI-style: `prompt_tokens` already includes `prompt_tokens_details.cached_tokens`;
+    `completion_tokens_details.reasoning_tokens` is a subset of `completion_tokens`.
+    """
+    usage = _get(result, "usage") if result is not None else None
     if usage is None:
-        return None, None
-
-    def field(*names: str) -> int | None:
-        for n in names:
-            v = usage.get(n) if isinstance(usage, dict) else getattr(usage, n, None)
-            if isinstance(v, int) and not isinstance(v, bool):
-                return v
-        return None
-
-    return field("input_tokens", "prompt_tokens"), field("output_tokens", "completion_tokens")
+        return Usage()
+    cache_read = _int(usage, "cache_read_input_tokens")
+    cache_write = _int(usage, "cache_creation_input_tokens")
+    if cache_read is not None or cache_write is not None:
+        base = _int(usage, "input_tokens") or 0
+        return Usage(
+            input_tokens=base + (cache_read or 0) + (cache_write or 0),
+            output_tokens=_int(usage, "output_tokens"),
+            cached_input_tokens=cache_read or 0,
+        )
+    return Usage(
+        input_tokens=_int(usage, "input_tokens", "prompt_tokens"),
+        output_tokens=_int(usage, "output_tokens", "completion_tokens"),
+        cached_input_tokens=_int(_get(usage, "prompt_tokens_details"), "cached_tokens"),
+        reasoning_tokens=_int(_get(usage, "completion_tokens_details"), "reasoning_tokens"),
+    )
 
 
 # ---------------------------------------------------------------------------- spans
@@ -169,6 +202,8 @@ class ActiveSpan:
         self.error_message: str | None = None
         self.input_tokens: int | None = None
         self.output_tokens: int | None = None
+        self.cached_input_tokens: int | None = None  # set -> the span is sent as schema v2
+        self.reasoning_tokens: int | None = None
         self.input_payload: str | None = None
         self.output_payload: str | None = None
         self.payload_truncated = False
@@ -178,11 +213,22 @@ class ActiveSpan:
 
     # -- public setters (all safe to call from host code; they never raise)
 
-    def set_usage(self, input_tokens: int | None = None, output_tokens: int | None = None) -> None:
+    def set_usage(
+        self,
+        input_tokens: int | None = None,
+        output_tokens: int | None = None,
+        cached_input_tokens: int | None = None,
+        reasoning_tokens: int | None = None,
+    ) -> None:
+        """Totals plus optional subsets (cached of input, reasoning of output)."""
         if input_tokens is not None:
             self.input_tokens = input_tokens
         if output_tokens is not None:
             self.output_tokens = output_tokens
+        if cached_input_tokens is not None:
+            self.cached_input_tokens = cached_input_tokens
+        if reasoning_tokens is not None:
+            self.reasoning_tokens = reasoning_tokens
 
     def set_model(self, provider: str, model_name: str) -> None:
         self.provider, self.model_name = provider, model_name
@@ -220,7 +266,16 @@ class ActiveSpan:
 
     def _to_event(self) -> SpanEvent:
         elapsed = time.perf_counter() - self._start_perf
-        return SpanEvent(
+        fields: dict[str, Any] = {}
+        model: type[SpanEventV1] = SpanEventV1
+        if self.cached_input_tokens is not None or self.reasoning_tokens is not None:
+            model = SpanEventV2
+            fields = {
+                "cached_input_tokens": self.cached_input_tokens,
+                "reasoning_tokens": self.reasoning_tokens,
+            }
+        return model(
+            **fields,
             event_id=new_event_id(),
             trace_id=self.trace_id,
             span_id=self.span_id,
@@ -397,7 +452,10 @@ def _instrument[**P, R](
             return
         try:
             if span_type is SpanType.LLM_CALL and active.input_tokens is None:
-                active.set_usage(*_extract_usage(result))
+                u = _extract_usage(result)
+                active.set_usage(
+                    u.input_tokens, u.output_tokens, u.cached_input_tokens, u.reasoning_tokens
+                )
             if active._config.capture_payloads:
                 active.set_output(result)
         except Exception:

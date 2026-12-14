@@ -13,12 +13,12 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from tracevault_contracts import MAX_PAYLOAD_CHARS, SpanEvent
+from tracevault_contracts import MAX_PAYLOAD_CHARS, parse_span_event
 from tracevault_ingest.processing import process_batch
 from tracevault_lakehouse.storage import filesystem, list_complete_files, read_jsonl_gz
 from tracevault_sdk.redaction import redact_pii
 from tracevault_sim.generate import DayResult, generate_day
-from tracevault_sim.scenarios import AGENTS, incidents_for_day
+from tracevault_sim.scenarios import AGENTS, V2_AGENTS, incidents_for_day
 
 WEEKDAY = date(2026, 1, 14)  # Wednesday
 WEEKEND = date(2026, 1, 17)  # Saturday
@@ -43,7 +43,7 @@ def valid_events(day: DayResult) -> list[dict[str, Any]]:
             continue
         for e in events:
             try:
-                SpanEvent.model_validate(e)
+                parse_span_event(e)
             except ValueError:
                 continue
             seen.setdefault(e["event_id"], e)
@@ -86,7 +86,7 @@ def test_property_generated_traces_are_valid_dags_with_consistent_timestamps(d):
     day = generate_day(d, traces_per_day=40)
     by_trace: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for s in day.spans:
-        SpanEvent.model_validate(s)
+        parse_span_event(s)
         by_trace[s["trace_id"]].append(s)
 
     assert len({s["event_id"] for s in day.spans}) == len(day.spans)
@@ -142,8 +142,27 @@ def test_most_agent_hours_have_enough_traces_for_anomaly_scoring():
     assert sum(c >= 10 for c in cells) / len(cells) >= 0.6
 
 
-def test_all_events_are_schema_v1_until_the_v2_contract_exists():
-    assert {s["schema_version"] for s in full_day(WEEKDAY).spans} == {1}
+def test_two_agents_send_v2_llm_spans_and_the_rest_stay_v1():
+    spans = full_day(WEEKDAY).spans
+    by_version = Counter(
+        (s["agent_name"], s["span_type"] == "LLM_CALL", s["schema_version"]) for s in spans
+    )
+    for agent in AGENTS:
+        v2 = agent.name in V2_AGENTS
+        assert by_version[(agent.name, True, 2 if v2 else 1)] > 0
+        assert by_version[(agent.name, True, 1 if v2 else 2)] == 0
+        assert by_version[(agent.name, False, 2)] == 0  # no breakdown, no v2 (like the SDK)
+    assert len(V2_AGENTS) == 2
+
+
+def test_v2_breakdowns_are_subsets_and_realistic():
+    v2 = [s for s in full_day(WEEKDAY).spans if s["schema_version"] == 2]
+    assert all(s["cached_input_tokens"] <= s["input_tokens"] for s in v2)
+    assert all(s["reasoning_tokens"] <= s["output_tokens"] for s in v2)
+    hit_rate = sum(s["cached_input_tokens"] > 0 for s in v2) / len(v2)
+    assert 0.45 < hit_rate < 0.75  # ~60% of calls reuse a cached prompt prefix
+    assert sum(s["reasoning_tokens"] > 0 for s in v2 if s["status"] == "OK") > 0
+    assert all(s["reasoning_tokens"] == 0 for s in v2 if s["output_tokens"] == 0)
 
 
 # ------------------------------------------------------------------ chaos + ground truth

@@ -82,5 +82,38 @@ class SpanEventV1(BaseModel):
         return self
 
 
-# v2 (cached/reasoning tokens) arrives in Stage 4 as a discriminated union on schema_version.
-SpanEvent = SpanEventV1
+class SpanEventV2(SpanEventV1):
+    """v1 plus two optional token breakdowns, both *subsets* of an existing count:
+    `cached_input_tokens` of `input_tokens` (prompt-cache reads, billed at the cached price)
+    and `reasoning_tokens` of `output_tokens` (billed as output)."""
+
+    schema_version: Literal[2] = 2  # type: ignore[assignment]
+    cached_input_tokens: NonNegInt | None = None
+    reasoning_tokens: NonNegInt | None = None
+
+    @model_validator(mode="after")
+    def _subsets(self) -> SpanEventV2:
+        cached, inp = self.cached_input_tokens, self.input_tokens
+        reasoning, out = self.reasoning_tokens, self.output_tokens
+        if cached is not None and inp is not None and cached > inp:
+            raise ValueError("cached_input_tokens must be <= input_tokens")
+        if reasoning is not None and out is not None and reasoning > out:
+            raise ValueError("reasoning_tokens must be <= output_tokens")
+        return self
+
+
+SpanEvent = SpanEventV1 | SpanEventV2
+_BY_VERSION: dict[object, type[SpanEventV1]] = {2: SpanEventV2}
+
+
+def parse_span_event(data: object) -> SpanEvent:
+    """Validate one raw event, choosing the model by `schema_version` (default 1).
+
+    A plain dispatch rather than a Pydantic tagged union, so error locations stay
+    `input_tokens` instead of `2.input_tokens` (the DLQ groups rejections by location).
+    An unknown or mistyped version is validated as v1, whose `Literal[1]` rejects it.
+    """
+    version = data.get("schema_version", 1) if isinstance(data, dict) else 1
+    if isinstance(version, bool):  # True == 1 in Python; never a valid version
+        version = None
+    return _BY_VERSION.get(version, SpanEventV1).model_validate(data)

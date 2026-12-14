@@ -183,36 +183,42 @@ class _Trace:
         truncated: bool = False,
     ) -> str:
         event_id = self.day.uuid7(end_us)
-        self.day.spans.append(
-            {
-                "event_id": event_id,
-                "schema_version": 1,
-                "trace_id": self.trace_id,
-                "span_id": span_id,
-                "parent_span_id": parent,
-                "session_id": self.session_id,
-                "agent_name": self.persona.name,
-                "span_type": span_type,
-                "span_name": name,
-                "provider": provider,
-                "model_name": model,
-                "tool_name": tool,
-                "status": status,
-                "attempt": attempt,
-                "error_type": error[0] if error else None,
-                "error_message": error[1] if error else None,
-                "input_tokens": tokens[0] if tokens else None,
-                "output_tokens": tokens[1] if tokens else None,
-                "start_time": iso(start_us),
-                "end_time": iso(end_us),
-                "input_payload": payloads[0],
-                "output_payload": payloads[1],
-                "payload_truncated": truncated,
-                "attributes": dict(self.attributes),
-                "environment": "prod",
-                "sdk_version": SDK_VERSION,
-            }
-        )
+        record: dict[str, Any] = {
+            "event_id": event_id,
+            "schema_version": 1,
+            "trace_id": self.trace_id,
+            "span_id": span_id,
+            "parent_span_id": parent,
+            "session_id": self.session_id,
+            "agent_name": self.persona.name,
+            "span_type": span_type,
+            "span_name": name,
+            "provider": provider,
+            "model_name": model,
+            "tool_name": tool,
+            "status": status,
+            "attempt": attempt,
+            "error_type": error[0] if error else None,
+            "error_message": error[1] if error else None,
+            "input_tokens": tokens[0] if tokens else None,
+            "output_tokens": tokens[1] if tokens else None,
+            "start_time": iso(start_us),
+            "end_time": iso(end_us),
+            "input_payload": payloads[0],
+            "output_payload": payloads[1],
+            "payload_truncated": truncated,
+            "attributes": dict(self.attributes),
+            "environment": "prod",
+            "sdk_version": SDK_VERSION,
+        }
+        if span_type == "LLM_CALL" and tokens and self.persona.name in sc.V2_AGENTS:
+            record["schema_version"] = 2
+            cached = 0
+            if self.rng.random() < sc.CACHE_HIT_RATE:
+                cached = int(tokens[0] * self.rng.uniform(0.4, 0.9))
+            record["cached_input_tokens"] = cached
+            record["reasoning_tokens"] = int(tokens[1] * self.rng.uniform(0.1, 0.5))
+        self.day.spans.append(record)
         return event_id
 
     def gap(self) -> int:

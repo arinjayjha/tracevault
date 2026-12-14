@@ -68,6 +68,9 @@ _V1_COLUMNS: list[tuple[str, object, bool]] = [
 
 PIPELINE_COLUMNS = {"ingested_at", "landing_file", "committed_at"}
 
+# Added by migration 002 (contract schema_version 2). Optional: v1 rows read them as null.
+V2_COLUMNS: list[tuple[str, object]] = [("cached_input_tokens", _I), ("reasoning_tokens", _I)]
+
 
 def _build_schema_v1() -> Schema:
     fields: list[NestedField] = []
@@ -111,7 +114,18 @@ def _m001_create(catalog: Catalog) -> Table:
     )
 
 
-MIGRATIONS: list[Callable[[Catalog], Table]] = [_m001_create]
+def _m002_v2_token_breakdown(catalog: Catalog) -> Table:
+    """Schema evolution, metadata only: no data file is rewritten; older rows read null."""
+    table = catalog.load_table(IDENTIFIER)
+    existing = {f.name for f in table.schema().fields}
+    with table.update_schema() as update:
+        for name, typ in V2_COLUMNS:
+            if name not in existing:  # idempotent if a previous run died before the property
+                update.add_column(name, typ)  # type: ignore[arg-type]
+    return catalog.load_table(IDENTIFIER)
+
+
+MIGRATIONS: list[Callable[[Catalog], Table]] = [_m001_create, _m002_v2_token_breakdown]
 
 
 def migrate(catalog: Catalog) -> int:

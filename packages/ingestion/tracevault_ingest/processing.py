@@ -17,7 +17,7 @@ from typing import Any
 import uuid_utils
 from pydantic import ValidationError
 
-from tracevault_contracts import SpanEvent
+from tracevault_contracts import parse_span_event
 from tracevault_lakehouse.settings import Settings
 from tracevault_lakehouse.storage import write_jsonl_gz
 
@@ -94,7 +94,7 @@ def process_batch(
 
     for i, item in enumerate(events):
         try:
-            event = SpanEvent.model_validate(item)
+            event = parse_span_event(item)
         except ValidationError as exc:
             reason = json.loads(exc.json(include_url=False, include_input=False))
             raw_item = json.dumps(item, default=str)
