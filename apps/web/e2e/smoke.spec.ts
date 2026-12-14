@@ -21,7 +21,7 @@ test("overview KPIs are computed in the browser by DuckDB-WASM", async ({ page }
   expect(Number((await traces.innerText()).replace(/,/g, ""))).toBeGreaterThan(0);
   await expect(page.getByTestId("query-ms")).toContainText("Query ran in your browser");
 
-  // The page must reflect the exported data (manifest written by export_wasm.py).
+  // The page must reflect the exported data (manifest written by tracevault_pipeline/export_wasm.py).
   const manifest = JSON.parse(
     readFileSync(join(__dirname, "..", "out", "data", "manifest.json"), "utf8"),
   ) as Manifest;

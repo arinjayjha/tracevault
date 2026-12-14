@@ -21,6 +21,7 @@ import random
 import sys
 import time
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 from tracevault_sdk.transport import HttpTransport, RetryPolicy, TransportError
 from tracevault_sim.generate import DayResult, generate_day
@@ -46,7 +47,8 @@ def _dates(args: argparse.Namespace) -> list[date]:
     return [start + timedelta(days=i) for i in range((end - start).days + 1)]
 
 
-def _send_direct(day: DayResult) -> int:
+def land_direct(day: DayResult) -> int:
+    """Deliver a day's bodies through the gateway's process_batch() in-process; returns accepted."""
     from tracevault_ingest.processing import process_batch  # server-side code: import lazily
     from tracevault_lakehouse.settings import load_settings
 
@@ -71,12 +73,14 @@ def _send_http(day: DayResult, transport: HttpTransport, policy: RetryPolicy) ->
     return accepted
 
 
-def _write_labels(day: DayResult) -> None:
+def write_labels(day: DayResult) -> Path:
+    """Write the day's ground-truth labels under $TRACEVAULT_DATA_DIR/sim/labels/."""
     from tracevault_lakehouse.settings import load_settings
 
     out = load_settings().data_dir / "sim" / "labels" / f"dt={day.date.isoformat()}.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(day.labels, indent=2, sort_keys=True) + "\n")
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -108,9 +112,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             if not args.dry_run:
                 accepted = (
-                    _send_direct(day) if transport is None else _send_http(day, transport, policy)
+                    land_direct(day) if transport is None else _send_http(day, transport, policy)
                 )
-                _write_labels(day)
+                write_labels(day)
                 line += f"  accepted={accepted}"
                 if accepted != labels["expected_accepted"]:
                     line += "  (MISMATCH)"

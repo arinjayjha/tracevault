@@ -9,6 +9,7 @@ dependencies = [
     "tracevault-lakehouse",
     "tracevault-ingestion",
     "tracevault-simulator",
+    "tracevault-pipeline",
 ]
 
 [tool.uv]
@@ -22,6 +23,7 @@ members = [
     "packages/lakehouse",
     "packages/ingestion",
     "packages/simulator",
+    "packages/pipeline",
 ]
 
 [tool.uv.sources]
@@ -30,6 +32,7 @@ tracevault-sdk = { workspace = true }
 tracevault-lakehouse = { workspace = true }
 tracevault-ingestion = { workspace = true }
 tracevault-simulator = { workspace = true }
+tracevault-pipeline = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -38,6 +41,7 @@ dev = [
     "pytest",
     "hypothesis",
     "pre-commit",
+    "dagster-webserver",  # `make orchestrate` (dagster dev UI)
 ]
 transform = [
     "dbt-core>=1.9",

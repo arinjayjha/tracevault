@@ -1,6 +1,6 @@
-"""Reconcile a Lite pipeline run against the simulator's ground-truth labels (plan §6).
+"""Reconcile a Lite run against the simulator's ground-truth labels (plan §6).
 
-uv run python packages/transform/scripts/reconcile.py      # after sim -> commit -> load -> dbt
+  tracevault-pipeline reconcile       # after simulate -> commit -> load -> dbt
 
 Checks, summed over every labelled day in $TRACEVAULT_DATA_DIR/sim/labels:
   * Bronze row count (Iceberg and the DuckDB mirror) == accepted events (exactly-once commit);
@@ -10,24 +10,40 @@ Checks, summed over every labelled day in $TRACEVAULT_DATA_DIR/sim/labels:
   * every PII-labelled event carries a redaction marker in Silver (the dbt unit tests cover
     what is and isn't masked);
   * the runaway-loop traces Gold flags == the injected ones.
-Exits 1 if any check fails.
 """
 
 from __future__ import annotations
 
 import json
-import sys
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import duckdb
 
 from tracevault_lakehouse.bronze import IDENTIFIER
 from tracevault_lakehouse.catalog import get_catalog
-from tracevault_lakehouse.settings import load_settings
+from tracevault_lakehouse.settings import Settings
 from tracevault_lakehouse.storage import filesystem, list_complete_files, read_jsonl_gz
 
 
-def _labels(data_dir: Any) -> list[dict[str, Any]]:
+@dataclass(frozen=True)
+class Check:
+    name: str
+    got: Any
+    want: Any
+
+    @property
+    def ok(self) -> bool:
+        return bool(self.got == self.want)
+
+    def line(self) -> str:
+        shown = f"{len(self.got)} traces" if isinstance(self.got, list) else self.got
+        tail = "" if self.ok else f" (expected {self.want})"
+        return f"{'ok  ' if self.ok else 'FAIL'}  {self.name}: {shown}{tail}"
+
+
+def labels(data_dir: Path) -> list[dict[str, Any]]:
     files = sorted((data_dir / "sim" / "labels").glob("*.json"))
     return [json.loads(p.read_text()) for p in files]
 
@@ -37,15 +53,13 @@ def _dlq_records(dlq_root: str) -> int:
     return sum(sum(1 for _ in read_jsonl_gz(fs, p)) for p in list_complete_files(fs, root))
 
 
-def main() -> int:
-    settings = load_settings()
-    labels = _labels(settings.data_dir)
-    if not labels:
-        print(f"no simulator labels under {settings.data_dir}/sim/labels", file=sys.stderr)
-        return 1
+def reconcile(settings: Settings) -> list[Check]:
+    days = labels(settings.data_dir)
+    if not days:
+        raise RuntimeError(f"no simulator labels under {settings.data_dir}/sim/labels")
 
     def total(key: str) -> int:
-        return sum(int(day[key]) for day in labels)
+        return sum(int(day[key]) for day in days)
 
     bronze_rows = get_catalog(settings).load_table(IDENTIFIER).scan().count()
     with duckdb.connect(str(settings.duckdb_path), read_only=True) as con:
@@ -55,49 +69,53 @@ def main() -> int:
             assert row is not None
             return row[0]
 
-        pii_ids = [e for day in labels for e in day["pii_event_ids"]]
+        pii_ids = [e for day in days for e in day["pii_event_ids"]]
         con.execute(
             "CREATE TEMP TABLE pii_ids AS SELECT unnest($1::varchar[]) AS event_id", [pii_ids]
         )
-        runaway = sorted(t for day in labels for t in day["runaway_trace_ids"])
-        checks: list[tuple[str, Any, Any]] = [
-            ("bronze rows == accepted events", bronze_rows, total("expected_accepted")),
-            (
+        flagged = con.execute(
+            "SELECT trace_id FROM gold.gold_anomalies "
+            "WHERE anomaly_type = 'RUNAWAY_LOOP' ORDER BY trace_id"
+        ).fetchall()
+        silver_distinct = one("SELECT count(DISTINCT event_id) FROM silver.stg_spans")
+        return [
+            Check("bronze rows == accepted events", bronze_rows, total("expected_accepted")),
+            Check(
                 "mirror rows == bronze rows",
                 one("SELECT count(*) FROM raw.bronze_spans"),
                 bronze_rows,
             ),
-            (
+            Check(
                 "dlq records == expected",
                 _dlq_records(settings.dlq_root),
                 total("expected_dlq_records"),
             ),
-            (
+            Check(
                 "silver distinct event_ids == unique valid events",
-                one("SELECT count(DISTINCT event_id) FROM silver.stg_spans"),
+                silver_distinct,
                 total("valid_unique_events"),
             ),
-            (
+            Check(
                 "silver rows == distinct event_ids",
                 one("SELECT count(*) FROM silver.stg_spans"),
-                one("SELECT count(DISTINCT event_id) FROM silver.stg_spans"),
+                silver_distinct,
             ),
-            (
+            Check(
                 "silver ERROR spans == generated",
                 one("SELECT count(*) FROM silver.stg_spans WHERE status = 'ERROR'"),
                 total("error_spans"),
             ),
-            (
+            Check(
                 "silver TIMEOUT spans == generated",
                 one("SELECT count(*) FROM silver.stg_spans WHERE status = 'TIMEOUT'"),
                 total("timeout_spans"),
             ),
-            (
+            Check(
                 "silver retry spans == generated",
                 one("SELECT count(*) FROM silver.stg_spans WHERE is_retry"),
                 total("retry_spans"),
             ),
-            (
+            Check(
                 "PII-labelled events redacted in silver",
                 one(
                     "SELECT count(*) FROM silver.stg_spans JOIN pii_ids USING (event_id) "
@@ -106,30 +124,9 @@ def main() -> int:
                 ),
                 len(pii_ids),
             ),
-            (
+            Check(
                 "runaway traces flagged == injected",
-                [
-                    r[0]
-                    for r in con.execute(
-                        "SELECT trace_id FROM gold.gold_anomalies "
-                        "WHERE anomaly_type = 'RUNAWAY_LOOP' ORDER BY trace_id"
-                    ).fetchall()
-                ],
-                runaway,
+                [r[0] for r in flagged],
+                sorted(t for day in days for t in day["runaway_trace_ids"]),
             ),
         ]
-
-    failed = 0
-    for name, got, want in checks:
-        ok = got == want
-        failed += not ok
-        shown = f"{len(got)} traces" if isinstance(got, list) else got
-        print(
-            f"{'ok  ' if ok else 'FAIL'}  {name}: {shown}" + ("" if ok else f" (expected {want})")
-        )
-    print(f"{len(checks) - failed}/{len(checks)} invariants hold over {len(labels)} days")
-    return 1 if failed else 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

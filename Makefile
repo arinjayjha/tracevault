@@ -9,14 +9,16 @@ export TRACEVAULT_DUCKDB_PATH ?= $(TRACEVAULT_DATA_DIR)/warehouse.duckdb
 GATEWAY_PORT ?= 8000
 # dbt >= 1.12 only accepts these flags after the subcommand: `dbt build $(DBT_ARGS)`
 DBT_ARGS := --project-dir packages/transform --profiles-dir packages/transform
-WEB_DATA := apps/web/public/data
+WEB_DATA ?= apps/web/public/data
+export TRACEVAULT_EXPORT_DIR ?= $(abspath $(WEB_DATA))
+export DAGSTER_HOME ?= $(TRACEVAULT_DATA_DIR)/dagster
 
 .PHONY: help up down nuke ps logs check-hosts spike-lite spike-full spike lint sql-lint typecheck fmt test test-full maintain \
-	migrate gateway emit commit load dbt reconcile export skeleton clean-data \
+	migrate gateway emit commit load dbt reconcile export e2e skeleton refresh orchestrate clean-data \
 	web-install web-data web-dev web-build web-test ci deploy web-test-live sim sim-check demo-data
 
 help: ## List targets
-	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  %-12s %s\n", $$1, $$2}'
 
 infra/.env:
 	cp infra/.env.example infra/.env
@@ -113,19 +115,46 @@ dbt: ## Mirror freshness check, then dbt build (seeds, models, unit + data tests
 	$(UV) run dbt source freshness $(DBT_ARGS)
 	$(UV) run dbt build $(DBT_ARGS)
 
-reconcile: ## Check counts against the simulator's ground-truth labels (after sim/commit/load/dbt)
-	$(UV) run python packages/transform/scripts/reconcile.py
+reconcile: ## Check counts against the simulator's ground-truth labels (after a simulated run)
+	$(UV) run tracevault-pipeline reconcile
 
 export: ## Export Gold to content-hashed ZSTD Parquet + manifest for the web app
-	$(UV) run python packages/transform/scripts/export_wasm.py --out $(WEB_DATA)
+	$(UV) run tracevault-pipeline export --out $(WEB_DATA)
 
-skeleton: migrate ## End-to-end: gateway -> emit -> commit -> load -> dbt -> export
+E2E_TRACES ?= 200
+
+e2e: migrate ## CI end-to-end: gateway + E2E_TRACES traces over HTTP -> commit-once -> load -> dbt -> reconcile -> export
+	@set -e; \
+	$(UV) run uvicorn tracevault_ingest.app:app --port $(GATEWAY_PORT) --log-level warning & pid=$$!; \
+	trap "kill $$pid 2>/dev/null" EXIT; \
+	for i in $$(seq 1 50); do curl -sf localhost:$(GATEWAY_PORT)/health >/dev/null && break; sleep 0.2; done; \
+	$(UV) run tracevault-sim --days 1 --traces-per-day $(E2E_TRACES) --mode http \
+	  --endpoint http://localhost:$(GATEWAY_PORT) --api-key dev-key
+	$(UV) run tracevault-ingest commit-once
+	@# load -> dbt (freshness + build) -> ops.pipeline_runs -> export, the same steps as Dagster
+	$(UV) run tracevault-pipeline run --export-dir $(WEB_DATA)
+	$(MAKE) --no-print-directory reconcile
+
+skeleton: migrate ## Walking skeleton: gateway -> one SDK trace -> commit -> load -> dbt -> export
 	@set -e; \
 	$(UV) run uvicorn tracevault_ingest.app:app --port $(GATEWAY_PORT) --log-level warning & pid=$$!; \
 	trap "kill $$pid 2>/dev/null" EXIT; \
 	for i in $$(seq 1 50); do curl -sf localhost:$(GATEWAY_PORT)/health >/dev/null && break; sleep 0.2; done; \
 	$(MAKE) --no-print-directory emit
 	$(MAKE) --no-print-directory commit load dbt export
+
+# ---------------------------------------------------------------- orchestration (Stage 5)
+# One Dagster asset graph for both modes (packages/pipeline); `tracevault-pipeline run` is the
+# same steps without Dagster.
+
+refresh: ## Dagster: materialize everything up to gold_export (Lite: simulates SIM_DAYS days first)
+	@mkdir -p $(DAGSTER_HOME)
+	TRACEVAULT_SIM_DAYS=$(SIM_DAYS) $(UV) run dagster asset materialize \
+	  -m tracevault_pipeline.definitions --select '*gold_export'
+
+orchestrate: ## Dagster UI (dagster dev) on http://localhost:3000 with this mode's asset graph
+	@mkdir -p $(DAGSTER_HOME)
+	TRACEVAULT_SIM_DAYS=$(SIM_DAYS) $(UV) run dagster dev -m tracevault_pipeline.definitions
 
 # ---------------------------------------------------------------- simulator (Stage 2)
 SIM_DAYS ?= 30
@@ -138,8 +167,8 @@ sim-check: ## Stage 2 check: two dry runs of one day, in different processes, ha
 	b=$$(PYTHONHASHSEED=2 $(UV) run tracevault-sim --start 2026-01-15 --dry-run | tail -1); \
 	echo "$$a"; if [ "$$a" = "$$b" ]; then echo "deterministic: OK"; else echo "MISMATCH: $$b"; exit 1; fi
 
-demo-data: clean-data migrate ## Lite pipeline over SIM_DAYS of simulated traffic -> apps/web/public/data
-	$(MAKE) --no-print-directory sim commit load dbt reconcile export
+demo-data: clean-data ## Dagster Lite refresh over SIM_DAYS simulated days, reconciled -> apps/web/public/data
+	$(MAKE) --no-print-directory refresh reconcile
 
 clean-data: ## Delete ALL local Lite-mode data (.data/) and web exports
 	rm -rf $(TRACEVAULT_DATA_DIR) $(WEB_DATA)
@@ -149,7 +178,7 @@ clean-data: ## Delete ALL local Lite-mode data (.data/) and web exports
 web-install: ## Install web dependencies (+ Playwright Chromium)
 	cd apps/web && pnpm install --frozen-lockfile && pnpm exec playwright install chromium
 
-web-data: clean-data skeleton ## Fresh Lite pipeline run -> apps/web/public/data
+web-data: clean-data e2e ## Fresh CI-sized Lite run over HTTP -> apps/web/public/data
 
 web-dev: ## Next.js dev server
 	cd apps/web && pnpm dev
@@ -166,10 +195,16 @@ ci: lint typecheck test web-data web-build web-test ## Run the same steps as .gi
 
 # Git auto-deploys are disabled (apps/web/vercel.json): production deploys always come from a
 # local/CI prebuilt output that includes public/data.
+# CI passes VERCEL="npx --yes vercel@<pinned>" and VERCEL_TOKEN in the environment; the recipe
+# is silent (@) so the token never reaches the log.
+VERCEL ?= vercel
 deploy: ## Build with current public/data and deploy to Vercel production
 	@test -f $(WEB_DATA)/manifest.json || { echo "No data: run 'make web-data' first"; exit 1; }
-	cd apps/web && vercel pull --yes --environment=production && vercel build --prod \
-	  && vercel deploy --prebuilt --prod
+	@echo "vercel pull -> build --prod -> deploy --prebuilt --prod (apps/web)"
+	@cd apps/web && tok="$${VERCEL_TOKEN:+--token=$$VERCEL_TOKEN}" \
+	  && $(VERCEL) pull --yes --environment=production $$tok \
+	  && $(VERCEL) build --prod $$tok \
+	  && $(VERCEL) deploy --prebuilt --prod $$tok
 
 web-test-live: ## Browser smoke test against the production URL (LIVE_URL=...)
 	cd apps/web && BASE_URL=$(LIVE_URL) pnpm exec playwright test
