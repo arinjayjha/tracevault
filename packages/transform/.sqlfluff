@@ -1,0 +1,47 @@
+[sqlfluff]
+dialect = duckdb
+templater = dbt
+max_line_length = 100
+# LT09: short selects stay on one line (`select trace_id, count(*) ...`).
+# ST06: Gold column order follows the contract (keys, then measures), not wildcard-first.
+exclude_rules = LT09, ST06
+
+[sqlfluff:templater:dbt]
+project_dir = .
+profiles_dir = .
+profile = tracevault
+target = lite
+
+[sqlfluff:templater:jinja]
+apply_dbt_builtins = true
+
+[sqlfluff:indentation]
+tab_space_size = 4
+indented_joins = false
+indented_using_on = true
+implicit_indents = allow
+
+[sqlfluff:rules:capitalisation.keywords]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.functions]
+extended_capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.literals]
+capitalisation_policy = lower
+
+[sqlfluff:rules:capitalisation.types]
+extended_capitalisation_policy = lower
+
+[sqlfluff:rules:layout.commas]
+line_position = trailing
+
+# Column names that are part of the Gold contracts and the web app's queries.
+[sqlfluff:rules:references.keywords]
+ignore_words = hour, day, value, rule, metric
+
+[sqlfluff:rules:aliasing.table]
+aliasing = explicit
+
+[sqlfluff:rules:aliasing.column]
+aliasing = explicit

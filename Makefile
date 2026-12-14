@@ -11,8 +11,8 @@ GATEWAY_PORT ?= 8000
 DBT_ARGS := --project-dir packages/transform --profiles-dir packages/transform
 WEB_DATA := apps/web/public/data
 
-.PHONY: help up down nuke ps logs check-hosts spike-lite spike-full spike lint typecheck fmt test test-full maintain \
-	migrate gateway emit commit load dbt export skeleton clean-data \
+.PHONY: help up down nuke ps logs check-hosts spike-lite spike-full spike lint sql-lint typecheck fmt test test-full maintain \
+	migrate gateway emit commit load dbt reconcile export skeleton clean-data \
 	web-install web-data web-dev web-build web-test ci deploy web-test-live sim sim-check demo-data
 
 help: ## List targets
@@ -64,9 +64,17 @@ spike-full: infra/.env check-hosts ## Stage 0 spike against Full Mode (run `make
 
 spike: spike-lite spike-full ## Run both spike modes
 
-lint: ## Ruff lint + format check
+lint: ## Ruff lint + format check, sqlfluff over the dbt project
 	$(UV) run ruff check .
 	$(UV) run ruff format --check .
+	$(MAKE) --no-print-directory sql-lint
+
+sql-lint: ## sqlfluff (dbt templater, DuckDB dialect) over models, tests and macros
+	@# The dbt templater opens a DuckDB connection to compile: give it a throwaway file, never
+	@# the warehouse (which may not exist yet, or may be in use).
+	@tmp=$$(mktemp -d); cd packages/transform && \
+	  TRACEVAULT_DUCKDB_PATH=$$tmp/lint.duckdb $(UV) run sqlfluff lint models tests macros; \
+	  status=$$?; rm -r "$$tmp"; exit $$status
 
 typecheck: ## mypy --strict over all Python packages (tests relaxed in pyproject.toml)
 	$(UV) run mypy packages
@@ -101,8 +109,12 @@ commit: ## Commit everything in landing/pending to Iceberg
 load: ## Mirror new Bronze rows into DuckDB
 	$(UV) run tracevault-lakehouse load
 
-dbt: ## dbt build (models + tests)
+dbt: ## Mirror freshness check, then dbt build (seeds, models, unit + data tests)
+	$(UV) run dbt source freshness $(DBT_ARGS)
 	$(UV) run dbt build $(DBT_ARGS)
+
+reconcile: ## Check counts against the simulator's ground-truth labels (after sim/commit/load/dbt)
+	$(UV) run python packages/transform/scripts/reconcile.py
 
 export: ## Export Gold to content-hashed ZSTD Parquet + manifest for the web app
 	$(UV) run python packages/transform/scripts/export_wasm.py --out $(WEB_DATA)
@@ -127,7 +139,7 @@ sim-check: ## Stage 2 check: two dry runs of one day, in different processes, ha
 	echo "$$a"; if [ "$$a" = "$$b" ]; then echo "deterministic: OK"; else echo "MISMATCH: $$b"; exit 1; fi
 
 demo-data: clean-data migrate ## Lite pipeline over SIM_DAYS of simulated traffic -> apps/web/public/data
-	$(MAKE) --no-print-directory sim commit load dbt export
+	$(MAKE) --no-print-directory sim commit load dbt reconcile export
 
 clean-data: ## Delete ALL local Lite-mode data (.data/) and web exports
 	rm -rf $(TRACEVAULT_DATA_DIR) $(WEB_DATA)

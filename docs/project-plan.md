@@ -423,25 +423,25 @@ Gold is fully rebuilt on every run. That takes seconds at this scale, and it avo
 
 ### Stage 4: Loader, Medallion Transformations & Data Quality (Days 18–22)
 **Goal:** Clean, tested, contracted marts.
-- [ ] `loader`: PyIceberg scan with `row_filter=committed_at > watermark`, streamed through `to_arrow_batch_reader()` into `raw.bronze_spans` (never materializing the whole table in memory). `--full` reloads everything.
-- [ ] dbt project (`full` and `lite` targets); `dbt source freshness` on the mirror.
-- [ ] `model_pricing.csv`:
+- [x] `loader`: PyIceberg scan with `row_filter=committed_at > watermark`, streamed through `to_arrow_batch_reader()` into `raw.bronze_spans` (never materializing the whole table in memory). `--full` reloads everything.
+- [x] dbt project (`full` and `lite` targets); `dbt source freshness` on the mirror.
+- [x] `model_pricing.csv`:
   - Columns: `provider, model_name, valid_from, valid_to, input_per_1m, output_per_1m, cached_input_per_1m`.
   - Contents: **current-generation models at build time**, plus at least one historical price change.
   - Tests: no overlapping validity ranges per model; the pricing join never multiplies rows (Silver row count = distinct `event_id` count).
-- [ ] Silver, intermediate (`int_agent_hourly`), and Gold models as specified in §6.
-- [ ] **Tests:**
+- [x] Silver, intermediate (`int_agent_hourly`), and Gold models as specified in §6.
+- [x] **Tests:**
   - Generic: `unique`, `not_null`, `accepted_values`, `relationships`.
   - Rows: `end_time >= start_time`, `cached_input_tokens <= input_tokens`, `reasoning_tokens <= output_tokens`, `estimated_cost_usd >= 0` (when not null).
   - Trace structure: every non-root `parent_span_id` exists in the same trace (only for complete traces).
   - **dbt unit tests:** dedup and anti-join, PII regexes, the pricing join (including a price change and an unpriced model), and modified Z-scores including the `MAD = 0` and low-sample cases.
-- [ ] **Incremental correctness test** (pytest-driven):
+- [x] **Incremental correctness test** (pytest-driven):
   1. Load days 1–2 and run `dbt build`.
   2. Load day 3 plus a late-arriving day-1 span and a duplicate of an already-loaded event, then run `dbt build` again.
   3. Assert that the incremental Silver equals a `--full-refresh` Silver row-for-row, and that Gold matches as well.
-- [ ] **Anomaly quality test:** on a seeded 14-day fixture, the detector catches **≥ 80% of the injected incidents**, with **≤ 2 false positives per agent-week**.
-- [ ] `sqlfluff` (dbt templater, DuckDB dialect).
-- [ ] **Verification:** `dbt build` passes completely, and every reconciliation invariant holds.
+- [x] **Anomaly quality test:** on a seeded 14-day fixture, the detector catches **≥ 80% of the injected incidents**, with **≤ 2 false positives per agent-week**.
+- [x] `sqlfluff` (dbt templater, DuckDB dialect).
+- [x] **Verification:** `dbt build` passes completely, and every reconciliation invariant holds.
 
 ### Stage 5: Orchestration, Export & Automation (Days 23–26)
 **Goal:** One pipeline definition that runs the same way locally and in CI.

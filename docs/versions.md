@@ -155,3 +155,94 @@ app image `python:3.12-slim` + uv 0.13.13 (`infra/Dockerfile`).
   20 MB decompressed, after the 5 MB compressed check; same protection, no extra layer.
 - **Maintenance runs inside the committer service** in Full mode (finding 30), not as a separate
   scheduled job.
+
+## Stage 4 additions (2026-12-14)
+New pins: `dbt-core` 1.12.8, `dbt-duckdb` 1.11.1, `sqlfluff` + `sqlfluff-templater-dbt` 4.6.0.
+
+35. **PyIceberg 0.12's `to_arrow_batch_reader()` is not streaming across files.** It maps
+    `batches_for_task` over every planned file in an executor and materializes the result list,
+    so all files are read before the first batch comes out (560 MB RSS to drain 38 files /
+    22 MB on disk). The loader plans the scan itself (`scan.plan_files()`), groups whole files
+    into chunks of ~50k rows, and reads one chunk at a time with
+    `ArrowScan(...).to_table(chunk)`. Reading now stays flat as data grows: 423 MB after the
+    first chunk, 449 MB after nine (each chunk is ~26 MB of Arrow). It is also 3.5x faster (5.3 s
+    vs 18.9 s for 407k rows). Peak RSS is still ~0.95 GB, but the rest is DuckDB's buffer
+    cache during the inserts, not the scan. One transaction covers the whole load: a failure in
+    any chunk rolls back the whole load (test in `test_loader.py`).
+36. **Contract v2** (`SpanEventV2`, `schema_version: 2`) adds `cached_input_tokens` and
+    `reasoning_tokens`, validated as subsets of input/output tokens. `parse_span_event`
+    dispatches on the version, so a DLQ reason stays `("input_tokens",)` and does not get a
+    union-member prefix. Bronze migration 002 adds both columns; the mirror picks up new
+    Iceberg columns with `ALTER TABLE ADD COLUMN`. Anthropic usage counts cache reads *outside*
+    `input_tokens`, so the SDK reports input = input + cache read + cache creation and
+    cached = cache read. OpenAI-style details are mapped too.
+37. **`attributes` is optional in Bronze but never null in the contract.** Iceberg can't tighten
+    optional -> required, so the schema-agreement test names it as the one allowed exception.
+38. **"Complete trace" means the root arrived *and* no span is orphaned.** In the 30-day data,
+    556 spans have a parent that went to the DLQ, so "root arrived" alone would let broken
+    waterfalls into trace KPIs and fail the parent-exists test.
+39. **Pricing verified 2026-12-14** (platform.claude.com pricing page): Opus 5.5 $4/$20 (cache read
+    $0.20), Sonnet 5.5 $2/$10 ($0.10), Haiku 5.5 $0.10/$0.50 ($0.01, prompts <= 100K tokens),
+    Opus 5 $5/$25 ($0.50), Sonnet 5 $2/$10 ($0.20), Sonnet 4.6 $3/$15 ($0.30), Haiku 4.5 $1/$5
+    ($0.10). None of these models has had a real mid-life price change, so the seed holds real
+    prices only; the price change is exercised in the pricing unit test's fixture instead of
+    being invented in the seed. Not modelled: Haiku 5.5's > 100K tier, cache writes, batch,
+    data residency.
+40. **The plan's anomaly thresholds raised ~11 false alarms per agent-week** on the 30-day data
+    (340 in total, up to 35 in one agent-week) while catching 7/9 incidents. Two causes:
+    - *p95 at 10-40 traces an hour is the 2nd-3rd slowest trace.* Two or three traces that hit
+      the 30 s tool timeout and then succeeded on retry push one hour's p95 up 3-5x with nothing
+      wrong. A latency incident (3-5x on every span) moves the *median* too, while those
+      clusters never moved it more than 1.6x. So a p95 flag now also needs the hour's median
+      duration at >= 2x its own 24 h baseline median.
+    - *One failed trace in a quiet hour* (1/14 = 7%) tripped the 5-point error-rate rule. Both
+      error-rate rules now need >= 3 failed traces in the hour.
+    - Only degradations are flagged (z > 3.5, not |z| > 3.5).
+
+    The plan's floors (0.02, 5% of the median) and its 10-trace / 12-hour minimums are unchanged.
+    Result on the same data: the statistical detector catches 6/6 latency and error incidents
+    with **3 false positives in 30 days (max 1 per agent-week)**. The three runaway-loop
+    incidents are caught by the rule detector, which flags exactly the 92 injected runaway
+    traces and nothing else.
+41. **COST_OUTLIER is "above 2x the agent's 30-day p99"**, not "above p99". Above p99 flags 1%
+    of traces by construction (581 rows in 30 days) and buries the feed; at 2x p99 the 30-day
+    data has 2.
+42. **Floating-point sums made incremental Gold differ from a full rebuild.** Incremental Silver
+    stores rows in a different physical order, and a DOUBLE `sum`/`avg` depends on the order
+    rows are added in. The equivalence test caught it on `gold_kpis.total_cost_usd`. Money is
+    now summed as `DECIMAL(18,10)`, which is exact (`sum_usd`/`avg_usd` macros), then cast to
+    DOUBLE.
+43. **A dbt unit test with `input: this` fails on a fresh warehouse**, because unit tests run
+    before the model exists and dbt reads the fixture's columns from the live relation. The
+    dedup test's `this` fixture is `format: sql` (only `event_id` and `committed_at` are read).
+44. **dbt-duckdb resolves the seed CSV path against the working directory**, so dbt runs from
+    the repo root with `--project-dir` (as the Makefile does); the pytest harness does the same.
+45. **sqlfluff 4.6 with the dbt templater opens a DuckDB connection to compile**, so
+    `make sql-lint` points it at a throwaway file. Excluded rules: LT09 (short selects stay on
+    one line), ST06 (Gold column order follows the contract). `hour`, `day`, `value`, `rule` and
+    `metric` are allowed as identifiers because they are contract column names.
+
+46. **30-day Lite verification** (58,803 traces, 399,510 spans, fresh data dir):
+    - Pipeline steps: sim 47.8 s; `commit-drain` 10.4 s at 0.39 GB; load 4.4 s at 1.0 GB
+      (finding 35); `make dbt` (freshness + build, PASS=100) ~20 s; a no-op rebuild ~14 s.
+    - `make reconcile`: 10/10 invariants hold. Bronze = mirror = accepted = 407,441; DLQ = 4,075;
+      Silver = 395,464 distinct events; error, timeout and retry counts equal the labels; all
+      4,019 PII events are redacted; the 92 runaway traces are flagged exactly.
+    - 14-day anomaly-quality fixture: **4/4 incidents caught, 2 false positives** (two different
+      agents, one each).
+
+## Deviations in Stage 4
+- **Loader**: whole-file chunks through `ArrowScan`, not `to_arrow_batch_reader()` (finding 35).
+- **`is_complete`** is structural: the root arrived and no span is orphaned (finding 38).
+- **Pricing seed**: real prices only; the historical price change lives in a unit-test fixture
+  (finding 39).
+- **Anomaly rules**: median corroboration for p95, >= 3 failed traces for error rate,
+  degradations only (finding 40); COST_OUTLIER at 2x p99 (finding 41).
+- **Quality-test scoring**: an incident is caught by any anomaly of its agent inside its window.
+  An anomaly within 2 h after an incident's end is not a false positive, because an hourly
+  window can straddle the end of an incident.
+- **`gold_tool_reliability.avg_attempts`** = calls / attempt-1 calls (a retry chain has no id of
+  its own). **`gold_hourly_metrics`** groups by span start hour; `model_name` is null for
+  non-LLM spans.
+- **`int_trace_detail_set`** (the traces whose spans are exported) is a separate intermediate
+  model, so `gold_traces_summary.has_span_details` and `gold_trace_spans` share one definition.

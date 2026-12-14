@@ -5,9 +5,10 @@ AI agent & LLM telemetry lakehouse: Python SDK → FastAPI gateway → durable l
 The full design, stages, and decisions are in [docs/project-plan.md](docs/project-plan.md);
 pinned versions and everything learned while building are in [docs/versions.md](docs/versions.md).
 
-> Status: Stages 0–2 done (infra + spike, walking skeleton live at
-> https://tracevault-swart.vercel.app, SDK + deterministic simulator). Next: Stage 3
-> (ingestion gateway, committer and Bronze hardening).
+> Status: Stages 0–4 done (infra + spike, walking skeleton live at
+> https://tracevault-swart.vercel.app, SDK + deterministic simulator, hardened gateway and
+> committer, Silver/Gold dbt models with data-quality gates). Next: Stage 5 (Dagster
+> orchestration and the full Gold export).
 
 ## Prerequisites
 - WSL2 (Ubuntu) or Linux/macOS; keep this repo outside OneDrive/Dropbox.
@@ -109,6 +110,25 @@ deduplicates on `event_id`.
 Exit code 2 means another committer holds the lock. The gateway answers `429` + `Retry-After`
 when the backlog in `landing/pending` is too large or too old (the committer is behind), and
 `503` when the landing write fails; nothing is acknowledged in either case.
+
+## Transformations & data quality (dbt on DuckDB)
+`make load` mirrors new Bronze rows into DuckDB (`raw.bronze_spans`, streamed in bounded
+chunks; `tracevault-lakehouse load --full` rebuilds it). `make dbt` checks the mirror's freshness,
+then builds and tests everything in `packages/transform`:
+
+| Layer | Models | What happens there |
+| :--- | :--- | :--- |
+| Silver | `stg_spans` | append-only incremental: dedup on `event_id` (first committed copy wins), PII masking, effective-dated cost from `seeds/model_pricing.csv` (unpriced models get `NULL` + `UNPRICED`, never $0) |
+| Intermediate | `int_traces`, `int_agent_hourly`, `int_hourly_anomaly_scores`, `int_trace_detail_set` | per-trace rollups (`is_complete` = root arrived and no orphaned spans), hourly metrics, robust modified Z-scores |
+| Gold (contracts enforced) | `gold_traces_summary`, `gold_trace_spans`, `gold_hourly_metrics`, `gold_tool_reliability`, `gold_anomalies`, `gold_kpis` | what the dashboard reads; rebuilt in full every run |
+
+Quality gates: generic and row-level tests, trace-structure tests, dbt unit tests (dedup and
+anti-join, PII regexes, the pricing join across a price change, anomaly edge cases), and two
+pytest checks in `packages/transform/integration/`. One proves that incremental Silver and Gold
+equal a `--full-refresh` rebuild after late and duplicate data. The other proves that the anomaly
+detector catches ≥ 80% of the injected incidents with ≤ 2 false positives per agent-week.
+`make reconcile` checks a simulated run against the generator's ground truth, and
+`make sql-lint` runs sqlfluff (part of `make lint`).
 
 ## Deploying the dashboard
 Git auto-deploys are off; production is always a prebuilt output that includes the data:

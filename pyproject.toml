@@ -42,6 +42,8 @@ dev = [
 transform = [
     "dbt-core>=1.9",
     "dbt-duckdb>=1.9",
+    "sqlfluff>=4.6.0",
+    "sqlfluff-templater-dbt>=4.6.0",
 ]
 
 [tool.ruff]
@@ -68,7 +70,7 @@ ignore_missing_imports = true
 
 # Tests may stay unannotated (pytest fixtures); production code is fully strict.
 [[tool.mypy.overrides]]
-module = ["*.tests.*", "conftest", "*.conftest"]
+module = ["*.tests.*", "conftest", "*.conftest", "integration.*"]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false
 disallow_untyped_calls = false
