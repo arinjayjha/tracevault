@@ -1,0 +1,122 @@
+name: daily-refresh
+
+# Rebuilds the public demo's data every day: Dagster materializes the Lite asset graph over the
+# 30 complete UTC days ending yesterday (seeded simulator -> landing -> commit-drain -> mirror ->
+# dbt -> ops.pipeline_runs -> Parquet export), the static site is built and smoke-tested against
+# that data, and the prebuilt output is deployed to Vercel production.
+#
+# Deploying is opt-in: it needs the VERCEL_TOKEN secret AND the repository variable
+# DAILY_DEPLOY=true. Without both, the job still refreshes, tests and uploads the export as an
+# artifact, but leaves the live site alone. See docs/runbook.md.
+
+on:
+  schedule:
+    - cron: "40 5 * * *" # daily refresh (05:40 UTC: yesterday is complete)
+    - cron: "0 6 1 * *" # monthly keep-alive (see the keep-alive job)
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Deploy to Vercel production (still needs VERCEL_TOKEN and DAILY_DEPLOY=true)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: daily-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.event_name != 'schedule' || github.event.schedule != '0 6 1 * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TRACEVAULT_MODE: lite
+      SIM_DAYS: "30"
+      VERCEL_ORG_ID: team_U7paPSFS4jBjZ53bKCfAQANa
+      VERCEL_PROJECT_ID: prj_seDlYmRdvYK4G9woPhVa8B6vEuSs
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      DEPLOY: ${{ vars.DAILY_DEPLOY == 'true' && (github.event_name == 'schedule' || inputs.deploy) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - name: Python deps
+        run: uv sync --locked
+
+      # clean-data -> `dagster asset materialize --select '*gold_export'` -> reconcile
+      - name: Dagster Lite refresh (30 days, direct path) + reconcile
+        run: make demo-data
+
+      - name: Export summary
+        run: |
+          jq -r '"data through \(.data_through), \(.total_bytes) bytes of \(.budget_bytes) budget"' apps/web/public/data/manifest.json
+          jq -r '.files | to_entries[] | "  \(.key): \(.value.rows) rows, \(.value.bytes) bytes"' apps/web/public/data/manifest.json
+          {
+            echo "### Gold export"
+            echo
+            echo "| view | rows | bytes |"
+            echo "|---|---:|---:|"
+            jq -r '.files | to_entries[] | "| \(.key) | \(.value.rows) | \(.value.bytes) |"' apps/web/public/data/manifest.json
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload export
+        uses: actions/upload-artifact@v7
+        with:
+          name: gold-export
+          path: apps/web/public/data
+          retention-days: 7
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          package_json_file: apps/web/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: pnpm
+          cache-dependency-path: apps/web/pnpm-lock.yaml
+
+      - name: Web deps + Playwright browser
+        working-directory: apps/web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm exec playwright install --with-deps chromium
+
+      # Never ship data the site can't read: build and smoke-test before deploying.
+      - name: Build static site + browser smoke test
+        run: make web-build web-test
+
+      - name: Deploy to Vercel production (vercel build --prod, deploy --prebuilt)
+        if: env.DEPLOY == 'true' && env.VERCEL_TOKEN != ''
+        run: make deploy VERCEL="npx --yes vercel@68.9.0"
+
+      - name: Smoke test the live site
+        if: env.DEPLOY == 'true' && env.VERCEL_TOKEN != ''
+        run: make web-test-live
+
+      - name: Deploy skipped
+        if: env.DEPLOY != 'true' || env.VERCEL_TOKEN == ''
+        run: |
+          echo "::notice::Not deployed: needs the VERCEL_TOKEN secret and DAILY_DEPLOY=true (see docs/runbook.md)."
+
+  # GitHub disables scheduled workflows in a public repository after 60 days without repository
+  # activity. Re-enabling the workflow through the API once a month resets that, without commits.
+  keep-alive:
+    if: github.event_name == 'schedule' && github.event.schedule == '0 6 1 * *'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Re-enable this workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/daily-refresh.yml/enable"
