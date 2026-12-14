@@ -246,3 +246,72 @@ New pins: `dbt-core` 1.12.8, `dbt-duckdb` 1.11.1, `sqlfluff` + `sqlfluff-templat
   non-LLM spans.
 - **`int_trace_detail_set`** (the traces whose spans are exported) is a separate intermediate
   model, so `gold_traces_summary.has_span_details` and `gold_trace_spans` share one definition.
+
+## Stage 5 additions (2026-12-14)
+New pins (`uv.lock`): `dagster` 1.13.33, `dagster-dbt` 0.29.33, `dagster-webserver` 1.13.33
+(dev group, for `make orchestrate`). CI actions moved off the deprecated Node 20 runtime:
+`actions/checkout@v7`, `actions/setup-node@v7`, `pnpm/action-setup@v6`,
+`actions/upload-artifact@v7`, `astral-sh/setup-uv@v10.4.2`. setup-uv has no floating major
+tag any more, so it is pinned to the release. Vercel CLI 68.9.0 (pinned in `daily-refresh.yml`).
+
+47. **Dagster rejects string annotations on `context`.** With `from __future__ import annotations`,
+    `@asset` fails with "Cannot annotate `context` parameter with type AssetExecutionContext".
+    `definitions.py` is the one module without the future import. Use `context.run.run_id`,
+    because `context.run_id` is deprecated. The remaining `context.op` deprecation warnings come
+    from dagster-dbt itself.
+48. **`MaterializeResult` is generic in Dagster 1.13**, so mypy --strict wants
+    `MaterializeResult[Any]`. A module-level alias (`Materialized`) works at runtime too: Dagster
+    accepts the subscripted return annotation.
+49. **`observe` is not exported from `dagster` in 1.13** (it lives in a private module). The
+    Full-mode test observes Bronze through an asset job,
+    `define_asset_job(..., AssetSelection.all(include_sources=True))` (`include_sources` is
+    beta), and reads the data version from `get_asset_observation_events()`.
+50. **dagster-dbt runs `dbt build --select fqn:*`.** dbt still runs the source tests on
+    `raw.bronze_spans` through indirect selection. Dagster logs those as `AssetObservation`s with
+    a warning, because they are outside its asset-check selection. The warning is harmless, and
+    a failing source test still fails the run.
+51. **A long-running local Full stack keeps the Bronze schema it started with.** The Full-mode
+    dbt run failed with `Referenced column "cached_input_tokens" not found` because the stack
+    predated migration 002. `make up` rebuilds the image and re-runs the one-shot
+    `bronze-migrate` job ("at migration 2"). After that, all 5 Full-mode tests pass (44 s). The
+    nightly workflow always starts a fresh stack, so it is not affected. This is in the runbook.
+52. **DuckDB rounds `ROW_GROUP_SIZE` up to whole vectors** (2,048 rows): with 50,000 requested,
+    the largest row group in `traces.*.parquet` holds 51,200 rows.
+53. **30-day Lite verification through Dagster** (`make demo-data` in a tmp data dir:
+    `dagster asset materialize --select '*gold_export'`, then reconcile):
+    - **1 min 15 s wall time, 1.1 GB peak RSS**, inside the plan's 3–5 min target. dbt
+      PASS=100. Reconcile 10/10 (Bronze = mirror = 407,441; Silver = 395,464; 92 runaway traces).
+    - Gold export **3.82 MB of the 15 MiB budget**:
+
+      | view | rows | bytes | uncompressed |
+      | :--- | ---: | ---: | ---: |
+      | traces | 58,803 | 3,050,995 | 5,699,027 |
+      | trace_spans | 8,071 | 497,381 | 1,554,338 |
+      | hourly_metrics | 8,637 | 248,034 | 622,208 |
+      | anomalies | 115 | 10,322 | 21,016 |
+      | tool_reliability | 240 | 6,073 | 9,072 |
+      | pipeline_runs | 1 | 3,634 | 790 |
+      | kpis | 1 | 1,331 | 200 |
+
+    - The **DuckDB 2.0.1 CLI** (release binary) reads all seven files, and its row counts equal
+      the manifest. Every column is ZSTD. The CLI now warns about unquoted table-function
+      arguments, so write `read_parquet('*.parquet')`. The manifest also equals the warehouse
+      tables (asserted in `test_pipeline_dagster.py` and `test_pipeline_full_mode.py`).
+    - CI's end-to-end run (200 traces over HTTP → reconcile → export) takes ~21 s, and the export
+      is ~100 KB.
+
+## Deviations in Stage 5
+- **`ops_pipeline_runs` runs before `gold_export`** (the plan lists it after), so each export
+  carries the run that produced it.
+- **`export_wasm.py` and `reconcile.py` moved** from `packages/transform/scripts/` into
+  `packages/pipeline/tracevault_pipeline/`, behind the `tracevault-pipeline` CLI.
+- **Two front doors, one set of steps**: Dagster assets and `tracevault-pipeline run` both call
+  `tracevault_pipeline.steps`. CI's end-to-end run uses the plain runner after the HTTP +
+  `commit-once` leg. The Dagster graph is tested end to end by pytest in Lite mode, and against
+  the Docker stack in Full mode.
+- **Dagster schedules are defined but stopped.** GitHub Actions schedules the public demo. Full
+  mode adds an hourly `refresh` schedule next to the daily `maintenance` one.
+- **`daily-refresh.yml` gates the deploy**: the site is built and smoke-tested before it
+  deploys, and the live URL is smoke-tested after. Deploying needs both the `VERCEL_TOKEN`
+  secret and the `DAILY_DEPLOY=true` variable (`docs/runbook.md`). Keep-alive is a monthly
+  `PUT .../workflows/daily-refresh.yml/enable`, not a commit.

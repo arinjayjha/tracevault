@@ -445,26 +445,26 @@ Gold is fully rebuilt on every run. That takes seconds at this scale, and it avo
 
 ### Stage 5: Orchestration, Export & Automation (Days 23–26)
 **Goal:** One pipeline definition that runs the same way locally and in CI.
-- [ ] Dagster (`packages/pipeline`), mode-aware:
+- [x] Dagster (`packages/pipeline`), mode-aware:
   - **Full mode:** Bronze is an *observable source asset*. The committer service owns writes, and Dagster never runs `commit-once`. Assets: `bronze_mirror` → dbt assets (**dagster-dbt**) → `gold_export` → `ops_pipeline_runs`, plus a daily `iceberg_maintenance` asset.
   - **Lite mode:** `migrations` → `simulated_landing` (direct mode, 30-day window, **generated and landed one day at a time** so memory stays flat) → `bronze_commit` (`commit-drain`, which takes the same lock) → the same downstream assets.
-- [ ] `export_wasm.py`: DuckDB `COPY ... (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 50000)`, content-hashed names, `manifest.json`. It **fails the run if the total exceeds 15 MB**. Logs sizes and compression ratios.
-- [ ] `ci.yml` (every PR, Lite mode, target < 10 min):
+- [x] `export_wasm.py`: DuckDB `COPY ... (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 50000)`, content-hashed names, `manifest.json`. It **fails the run if the total exceeds 15 MB**. Logs sizes and compression ratios.
+- [x] `ci.yml` (every PR, Lite mode, target < 10 min):
   - ruff, mypy, pytest, sqlfluff, web typecheck and lint.
   - **End-to-end run:**
     1. Start the gateway (uvicorn in the background).
     2. Simulate 200 traces **over HTTP**.
     3. `commit-once` → loader → `dbt build` → export → reconciliation asserts.
     4. `next build` with that data, then serve `out/` and run Playwright.
-- [ ] `full-mode-integration.yml` (nightly + manual): docker compose up, then the Full-mode test suite.
-- [ ] `daily-refresh.yml` (cron + `workflow_dispatch`):
+- [x] `full-mode-integration.yml` (nightly + manual): docker compose up, then the Full-mode test suite.
+- [x] `daily-refresh.yml` (cron + `workflow_dispatch`):
   1. `dagster asset materialize` in Lite mode over **the 30 complete UTC days ending yesterday**, using the **direct path** (no HTTP; target total runtime ≈ 3–5 min).
   2. Copy the exports into `apps/web/public/data/`.
   3. `vercel pull` → `vercel build --prod` → `vercel deploy --prebuilt --prod`.
 
   History is regenerated deterministically on each run, so no persistent storage is needed (ADR-005).
   - ⚠️ GitHub **disables scheduled workflows after 60 days without repository activity**. Record this in the runbook, and add a monthly keep-alive or re-enable step.
-- [ ] **Verification:** Gold < 15 MB in total, readable by the DuckDB CLI; manifest row counts match the dbt results.
+- [x] **Verification:** Gold < 15 MB in total, readable by the DuckDB CLI; manifest row counts match the dbt results.
 
 ### Stage 6: Zero-Cost Interactive Web UI (Days 27–34)
 **Goal:** A recruiter-ready observability dashboard in your palette.

@@ -5,10 +5,10 @@ AI agent & LLM telemetry lakehouse: Python SDK → FastAPI gateway → durable l
 The full design, stages, and decisions are in [docs/project-plan.md](docs/project-plan.md);
 pinned versions and everything learned while building are in [docs/versions.md](docs/versions.md).
 
-> Status: Stages 0–4 done (infra + spike, walking skeleton live at
+> Status: Stages 0–5 done (infra + spike, walking skeleton live at
 > https://tracevault-swart.vercel.app, SDK + deterministic simulator, hardened gateway and
-> committer, Silver/Gold dbt models with data-quality gates). Next: Stage 5 (Dagster
-> orchestration and the full Gold export).
+> committer, Silver/Gold dbt models with data-quality gates, Dagster orchestration with the Gold
+> export and the CI/daily-refresh workflows). Next: Stage 6 (the full dashboard UI).
 
 ## Prerequisites
 - WSL2 (Ubuntu) or Linux/macOS; keep this repo outside OneDrive/Dropbox.
@@ -19,7 +19,7 @@ pinned versions and everything learned while building are in [docs/versions.md](
 ```bash
 make test        # unit, property and end-to-end tests
 make sim-check   # same simulated day, two processes -> identical SHA-256
-make demo-data   # 30 simulated days -> landing -> Iceberg -> DuckDB -> dbt -> Parquet (~2 min)
+make demo-data   # Dagster: 30 simulated days -> landing -> Iceberg -> DuckDB -> dbt -> Parquet (~1.5 min)
 make web-dev     # dashboard on http://localhost:3000 (reads apps/web/public/data)
 make ci          # everything CI runs: lint, mypy, tests, pipeline, web build, browser test
 ```
@@ -130,6 +130,25 @@ detector catches ≥ 80% of the injected incidents with ≤ 2 false positives pe
 `make reconcile` checks a simulated run against the generator's ground truth, and
 `make sql-lint` runs sqlfluff (part of `make lint`).
 
+## Orchestration (Dagster) and the Gold export
+One asset graph per mode in `packages/pipeline` (`tracevault_pipeline.definitions`). In Lite it
+simulates, commits and loads; in Full it observes Bronze (the committer service owns writes)
+and adds a daily `iceberg_maintenance` asset. Both continue with dbt → `ops_pipeline_runs` →
+`gold_export`.
+
+| Command | What it does |
+| :--- | :--- |
+| `make refresh` | `dagster asset materialize --select '*gold_export'` (Lite: `SIM_DAYS` days first) |
+| `make orchestrate` | Dagster UI on http://localhost:3000 |
+| `make e2e` | CI's end-to-end run: gateway + 200 traces over HTTP → `commit-once` → load → dbt → export → reconcile |
+| `make export` / `make reconcile` | `tracevault-pipeline export` / `reconcile` on the current warehouse |
+
+The export writes ZSTD Parquet with content-hashed names and a `manifest.json` (rows, bytes,
+uncompressed bytes, `data_through`, git sha) into `apps/web/public/data`. A run fails if Gold
+would exceed 15 MB, and the previous export is left untouched. A 30-day history is ~3.8 MB.
+Scheduling, the daily deploy and the 60-day rule are covered in [docs/runbook.md](docs/runbook.md).
+
 ## Deploying the dashboard
 Git auto-deploys are off; production is always a prebuilt output that includes the data:
 `make web-data` (or `make demo-data`) then `make deploy`, and `make web-test-live` to check it.
+`daily-refresh.yml` does the same every day once deploys are switched on (runbook).
