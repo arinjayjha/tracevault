@@ -1,0 +1,142 @@
+version: 2
+
+models:
+  - name: int_traces
+    description: One row per trace from Silver (rebuilt in full every run).
+    columns:
+      - name: trace_id
+        data_tests: [unique, not_null]
+      - name: is_complete
+        data_tests: [not_null]
+
+  - name: int_agent_hourly
+    description: Agent x trace-start hour, over complete traces.
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            columns: [agent_name, hour]
+    columns:
+      - name: n_traces
+        data_tests: [not_null]
+
+  - name: int_hourly_anomaly_scores
+    description: Agent x hour x metric modified Z-scores, only for hours that are scored.
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            columns: [agent_name, hour, metric]
+    columns:
+      - name: metric
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["p95_duration_ms", "error_rate", "cost_per_trace"]
+      - name: rule
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["MODIFIED_Z", "ERROR_RATE_JUMP"]
+          - not_null:
+              config:
+                where: is_anomaly
+
+  - name: int_trace_detail_set
+    description: Traces whose spans are exported to gold_trace_spans.
+    columns:
+      - name: trace_id
+        data_tests: [unique, not_null]
+
+unit_tests:
+  - name: anomaly_scores_edge_cases
+    description: >
+      Each agent has a flat baseline (MAD = 0 on every metric: 20 traces an hour, none failed,
+      p50 1 s, p95 2 s, $0.01 a trace) for 12 hours before 12:00, then one hour under test.
+        mad_zero_error_spike  8/20 failed: MAD = 0, the 0.02 floor gives z = 13.5.
+        error_rate_jump       3/40 failed (7.5%): z = 2.5, but 7.5 points above the median.
+        tail_only_and_cost    p95 3x with the median unchanged (timeout cluster: not latency),
+                              1/14 failed (one failure is never enough), cost 2x (flagged).
+        latency_incident      median and p95 both 3x.
+        low_sample            9 traces: not scored at all, however extreme.
+        short_baseline        only 11 prior hours: not scored at all.
+    model: int_hourly_anomaly_scores
+    given:
+      - input: ref('int_agent_hourly')
+        format: sql
+        rows: |
+          with params as (
+              select * from (values
+                  ('mad_zero_error_spike', 12, 20, 8, 1000.0, 2000.0, 0.01),
+                  ('error_rate_jump', 12, 40, 3, 1000.0, 2000.0, 0.01),
+                  ('tail_only_and_cost', 12, 14, 1, 1000.0, 6000.0, 0.02),
+                  ('latency_incident', 12, 20, 0, 3000.0, 6000.0, 0.01),
+                  ('low_sample', 12, 9, 5, 3000.0, 9000.0, 0.05),
+                  ('short_baseline', 11, 20, 8, 3000.0, 9000.0, 0.05)
+              ) as t (agent_name, n_baseline, n_cur, failed_cur, p50_cur, p95_cur, cost_cur)
+          ),
+          baseline as (
+              select agent_name, unnest(range(1, n_baseline + 1)) as hours_before
+              from params
+          )
+          select
+              agent_name,
+              timestamptz '2026-01-01 12:00:00+00' - to_hours(hours_before) as hour,
+              20::bigint as n_traces,
+              0::bigint as n_failed_traces,
+              1000.0::double as p50_duration_ms,
+              2000.0::double as p95_duration_ms,
+              0.0::double as error_rate,
+              0.01::double as cost_per_trace
+          from baseline
+          union all
+          select
+              agent_name,
+              timestamptz '2026-01-01 12:00:00+00' as hour,
+              n_cur::bigint as n_traces,
+              failed_cur::bigint as n_failed_traces,
+              p50_cur::double as p50_duration_ms,
+              p95_cur::double as p95_duration_ms,
+              (failed_cur / n_cur)::double as error_rate,
+              cost_cur::double as cost_per_trace
+          from params
+    expect:
+      rows:
+        - {agent_name: mad_zero_error_spike, metric: p95_duration_ms, is_anomaly: false, rule: null}
+        - {agent_name: mad_zero_error_spike, metric: error_rate, is_anomaly: true, rule: MODIFIED_Z}
+        - {agent_name: mad_zero_error_spike, metric: cost_per_trace, is_anomaly: false, rule: null}
+        - {agent_name: error_rate_jump, metric: p95_duration_ms, is_anomaly: false, rule: null}
+        - {agent_name: error_rate_jump, metric: error_rate, is_anomaly: true, rule: ERROR_RATE_JUMP}
+        - {agent_name: error_rate_jump, metric: cost_per_trace, is_anomaly: false, rule: null}
+        - {agent_name: tail_only_and_cost, metric: p95_duration_ms, is_anomaly: false, rule: null}
+        - {agent_name: tail_only_and_cost, metric: error_rate, is_anomaly: false, rule: null}
+        - {agent_name: tail_only_and_cost, metric: cost_per_trace, is_anomaly: true, rule: MODIFIED_Z}
+        - {agent_name: latency_incident, metric: p95_duration_ms, is_anomaly: true, rule: MODIFIED_Z}
+        - {agent_name: latency_incident, metric: error_rate, is_anomaly: false, rule: null}
+        - {agent_name: latency_incident, metric: cost_per_trace, is_anomaly: false, rule: null}
+
+  - name: int_traces_completeness_and_final_status
+    description: >
+      t_ok: root retried after a failure, then OK (final_status is the latest root: OK).
+      t_orphan: root present but a child's parent never arrived (DLQ): not complete.
+      t_rootless: no root span: not complete, no final status.
+      t_loop: the same tool five times under one parent: a runaway loop.
+    model: int_traces
+    given:
+      - input: ref('stg_spans')
+        rows:
+          - {trace_id: t_ok, span_id: r1, parent_span_id: null, span_type: AGENT_STEP, status: ERROR, start_time: "2026-01-01 00:00:00+00", end_time: "2026-01-01 00:00:01+00", event_id: e1, is_retry: false, cost_status: NOT_APPLICABLE, estimated_cost_usd: 0}
+          - {trace_id: t_ok, span_id: r2, parent_span_id: null, span_type: AGENT_STEP, status: OK, start_time: "2026-01-01 00:00:02+00", end_time: "2026-01-01 00:00:03+00", event_id: e2, is_retry: true, cost_status: NOT_APPLICABLE, estimated_cost_usd: 0}
+          - {trace_id: t_orphan, span_id: r, parent_span_id: null, span_type: AGENT_STEP, status: OK, start_time: "2026-01-01 00:00:00+00", end_time: "2026-01-01 00:00:05+00", event_id: e3, is_retry: false, cost_status: NOT_APPLICABLE, estimated_cost_usd: 0}
+          - {trace_id: t_orphan, span_id: c, parent_span_id: lost, span_type: TOOL_CALL, tool_name: search, status: OK, start_time: "2026-01-01 00:00:01+00", end_time: "2026-01-01 00:00:02+00", event_id: e4, is_retry: false, cost_status: NOT_APPLICABLE, estimated_cost_usd: 0}
+          - {trace_id: t_rootless, span_id: c, parent_span_id: r, span_type: TOOL_CALL, tool_name: search, status: OK, start_time: "2026-01-01 00:00:01+00", end_time: "2026-01-01 00:00:02+00", event_id: e5, is_retry: false, cost_status: NOT_APPLICABLE, estimated_cost_usd: 0}
+          - {trace_id: t_loop, span_id: r, parent_span_id: null, span_type: AGENT_STEP, status: OK, start_time: "2026-01-01 00:00:00+00", end_time: "2026-01-01 00:00:09+00", event_id: e6, is_retry: false, cost_status: NOT_APPLICABLE, estimated_cost_usd: 0}
+          - {trace_id: t_loop, span_id: c1, parent_span_id: r, span_type: TOOL_CALL, tool_name: fetch, status: OK, start_time: "2026-01-01 00:00:01+00", end_time: "2026-01-01 00:00:02+00", event_id: e7, is_retry: false, cost_status: NOT_APPLICABLE, estimated_cost_usd: 0}
+          - {trace_id: t_loop, span_id: c2, parent_span_id: r, span_type: TOOL_CALL, tool_name: fetch, status: OK, start_time: "2026-01-01 00:00:02+00", end_time: "2026-01-01 00:00:03+00", event_id: e8, is_retry: false, cost_status: NOT_APPLICABLE, estimated_cost_usd: 0}
+          - {trace_id: t_loop, span_id: c3, parent_span_id: r, span_type: TOOL_CALL, tool_name: fetch, status: OK, start_time: "2026-01-01 00:00:03+00", end_time: "2026-01-01 00:00:04+00", event_id: e9, is_retry: false, cost_status: NOT_APPLICABLE, estimated_cost_usd: 0}
+          - {trace_id: t_loop, span_id: c4, parent_span_id: r, span_type: TOOL_CALL, tool_name: fetch, status: OK, start_time: "2026-01-01 00:00:04+00", end_time: "2026-01-01 00:00:05+00", event_id: e10, is_retry: false, cost_status: NOT_APPLICABLE, estimated_cost_usd: 0}
+          - {trace_id: t_loop, span_id: c5, parent_span_id: r, span_type: TOOL_CALL, tool_name: fetch, status: OK, start_time: "2026-01-01 00:00:05+00", end_time: "2026-01-01 00:00:06+00", event_id: e11, is_retry: false, cost_status: NOT_APPLICABLE, estimated_cost_usd: 0}
+    expect:
+      rows:
+        - {trace_id: t_ok, final_status: OK, is_complete: true, is_runaway_loop: false, n_spans: 2, n_retries: 1, duration_ms: 3000}
+        - {trace_id: t_orphan, final_status: OK, is_complete: false, is_runaway_loop: false, n_spans: 2, n_retries: 0, duration_ms: 5000}
+        - {trace_id: t_rootless, final_status: null, is_complete: false, is_runaway_loop: false, n_spans: 1, n_retries: 0, duration_ms: 1000}
+        - {trace_id: t_loop, final_status: OK, is_complete: true, is_runaway_loop: true, n_spans: 6, n_retries: 0, duration_ms: 9000}

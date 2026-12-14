@@ -1,0 +1,306 @@
+version: 2
+
+# Every Gold model has an enforced contract (dbt_project.yml): the build fails if a column's
+# name or type drifts from what is declared here, before the export ever sees it.
+
+models:
+  - name: gold_kpis
+    description: Headline KPIs (one row). Trace-level figures use complete traces only.
+    columns:
+      - name: total_traces
+        data_type: bigint
+        data_tests: [not_null]
+      - name: complete_traces
+        data_type: bigint
+        data_tests: [not_null]
+      - name: total_spans
+        data_type: bigint
+        data_tests: [not_null]
+      - name: total_tokens
+        data_type: bigint
+      - name: total_cost_usd
+        data_type: double
+      - name: trace_error_rate
+        data_type: double
+      - name: p95_trace_duration_ms
+        data_type: double
+      - name: data_through
+        data_type: timestamp with time zone
+
+  - name: gold_traces_summary
+    description: One row per trace, complete or not.
+    columns:
+      - name: trace_id
+        data_type: varchar
+        data_tests: [unique, not_null]
+      - name: agent_name
+        data_type: varchar
+        data_tests: [not_null]
+      - name: session_id
+        data_type: varchar
+      - name: start_time
+        data_type: timestamp with time zone
+        data_tests: [not_null]
+      - name: end_time
+        data_type: timestamp with time zone
+        data_tests: [not_null]
+      - name: duration_ms
+        data_type: bigint
+        data_tests: [not_null]
+      - name: final_status
+        description: The root span's status; null when the root never arrived.
+        data_type: varchar
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["OK", "ERROR", "TIMEOUT"]
+          - not_null:
+              config:
+                where: is_complete
+      - name: is_complete
+        description: The root arrived and every span's parent is present.
+        data_type: boolean
+        data_tests: [not_null]
+      - name: is_runaway_loop
+        data_type: boolean
+        data_tests: [not_null]
+      - name: loop_tool
+        data_type: varchar
+      - name: max_tool_repeats
+        data_type: bigint
+      - name: n_spans
+        data_type: bigint
+        data_tests: [not_null]
+      - name: n_llm_calls
+        data_type: bigint
+      - name: n_tool_calls
+        data_type: bigint
+      - name: n_retries
+        data_type: bigint
+      - name: n_failed_spans
+        data_type: bigint
+      - name: unpriced_spans
+        data_type: bigint
+      - name: total_cost_usd
+        data_type: double
+        data_tests: [not_null]
+      - name: input_tokens
+        data_type: bigint
+      - name: output_tokens
+        data_type: bigint
+      - name: cached_input_tokens
+        data_type: bigint
+      - name: reasoning_tokens
+        data_type: bigint
+      - name: models_used
+        data_type: varchar[]
+      - name: has_span_details
+        data_type: boolean
+        data_tests: [not_null]
+
+  - name: gold_trace_spans
+    description: >
+      Every span of the traces in int_trace_detail_set (the 1,000 most recent complete traces
+      and every trace an anomaly points at). Payloads cut to 2 KB after redaction.
+    columns:
+      - name: trace_id
+        data_type: varchar
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('gold_traces_summary')
+                field: trace_id
+      - name: span_id
+        data_type: varchar
+        data_tests: [not_null]
+      - name: parent_span_id
+        data_type: varchar
+      - name: event_id
+        data_type: varchar
+        data_tests: [unique, not_null]
+      - name: agent_name
+        data_type: varchar
+      - name: span_type
+        data_type: varchar
+      - name: span_name
+        data_type: varchar
+      - name: provider
+        data_type: varchar
+      - name: model_name
+        data_type: varchar
+      - name: tool_name
+        data_type: varchar
+      - name: status
+        data_type: varchar
+      - name: attempt
+        data_type: integer
+      - name: is_retry
+        data_type: boolean
+      - name: error_type
+        data_type: varchar
+      - name: error_message
+        data_type: varchar
+      - name: input_tokens
+        data_type: integer
+      - name: output_tokens
+        data_type: integer
+      - name: cached_input_tokens
+        data_type: integer
+      - name: reasoning_tokens
+        data_type: integer
+      - name: start_time
+        data_type: timestamp with time zone
+      - name: end_time
+        data_type: timestamp with time zone
+      - name: duration_ms
+        data_type: bigint
+      - name: trace_offset_ms
+        description: Milliseconds from the trace's earliest span start.
+        data_type: bigint
+        data_tests: [not_null]
+      - name: input_payload
+        data_type: varchar
+      - name: output_payload
+        data_type: varchar
+      - name: payload_truncated
+        data_type: boolean
+        data_tests: [not_null]
+      - name: attributes
+        data_type: map(varchar, varchar)
+      - name: estimated_cost_usd
+        data_type: double
+      - name: cost_status
+        data_type: varchar
+
+  - name: gold_hourly_metrics
+    description: >
+      Span hour x agent x model (null model = non-LLM spans). Counts and sums re-aggregate;
+      percentiles are for display at this grain only.
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            columns: [hour, agent_name, model_name]
+    columns:
+      - name: hour
+        data_type: timestamp with time zone
+        data_tests: [not_null]
+      - name: agent_name
+        data_type: varchar
+        data_tests: [not_null]
+      - name: model_name
+        data_type: varchar
+      - name: n_spans
+        data_type: bigint
+      - name: n_llm_calls
+        data_type: bigint
+      - name: n_tool_calls
+        data_type: bigint
+      - name: n_errors
+        data_type: bigint
+      - name: n_timeouts
+        data_type: bigint
+      - name: n_retries
+        data_type: bigint
+      - name: input_tokens
+        data_type: bigint
+      - name: output_tokens
+        data_type: bigint
+      - name: cached_input_tokens
+        data_type: bigint
+      - name: reasoning_tokens
+        data_type: bigint
+      - name: cost_usd
+        data_type: double
+      - name: unpriced_spans
+        data_type: bigint
+      - name: p50_duration_ms
+        data_type: double
+      - name: p95_duration_ms
+        data_type: double
+      - name: p99_duration_ms
+        data_type: double
+
+  - name: gold_tool_reliability
+    description: Tool x day (UTC). avg_attempts = calls / logical (attempt-1) calls.
+    data_tests:
+      - unique_combination_of_columns:
+          arguments:
+            columns: [day, tool_name]
+    columns:
+      - name: day
+        data_type: date
+        data_tests: [not_null]
+      - name: tool_name
+        data_type: varchar
+        data_tests: [not_null]
+      - name: n_calls
+        data_type: bigint
+      - name: n_logical_calls
+        data_type: bigint
+      - name: n_errors
+        data_type: bigint
+      - name: n_timeouts
+        data_type: bigint
+      - name: p95_duration_ms
+        data_type: double
+      - name: avg_attempts
+        data_type: double
+
+  - name: gold_anomalies
+    description: STATISTICAL agent-hours, RUNAWAY_LOOP traces and COST_OUTLIER traces.
+    columns:
+      - name: anomaly_id
+        description: md5 of the natural key; stable across full rebuilds.
+        data_type: varchar
+        data_tests: [unique, not_null]
+      - name: anomaly_type
+        data_type: varchar
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["STATISTICAL", "RUNAWAY_LOOP", "COST_OUTLIER"]
+      - name: agent_name
+        data_type: varchar
+        data_tests: [not_null]
+      - name: detected_at
+        data_type: timestamp with time zone
+        data_tests: [not_null]
+      - name: metric
+        data_type: varchar
+        data_tests: [not_null]
+      - name: value
+        data_type: double
+      - name: baseline
+        data_type: double
+      - name: baseline_mad
+        data_type: double
+      - name: z_score
+        data_type: double
+      - name: n_traces
+        data_type: bigint
+      - name: rule
+        data_type: varchar
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values:
+                  - MODIFIED_Z
+                  - ERROR_RATE_JUMP
+                  - SAME_TOOL_UNDER_ONE_PARENT
+                  - ABOVE_2X_AGENT_P99_30D
+      - name: trace_id
+        description: The example (or offending) trace. Always has span details exported.
+        data_type: varchar
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('gold_traces_summary')
+                field: trace_id
+      - name: tool_name
+        data_type: varchar
+      - name: description
+        data_type: varchar
+        data_tests: [not_null]
