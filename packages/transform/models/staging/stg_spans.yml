@@ -2,21 +2,145 @@ version: 2
 
 models:
   - name: stg_spans
-    description: Silver spans, deduplicated on event_id.
+    description: >
+      Silver spans: one row per event_id (first committed copy wins), PII-masked payloads and
+      error messages, effective-dated cost. Append-only incremental on committed_at.
     columns:
       - name: event_id
         data_tests: [unique, not_null]
+      - name: schema_version
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [1, 2]
+                quote: false
       - name: trace_id
+        data_tests: [not_null]
+      - name: span_id
+        data_tests: [not_null]
+      - name: agent_name
         data_tests: [not_null]
       - name: span_type
         data_tests:
+          - not_null
           - accepted_values:
               arguments:
                 values: ["AGENT_STEP", "LLM_CALL", "TOOL_CALL", "RETRIEVAL"]
       - name: status
         data_tests:
+          - not_null
           - accepted_values:
               arguments:
                 values: ["OK", "ERROR", "TIMEOUT"]
+      - name: model_name
+        description: An LLM model without a price is allowed (cost NULL, UNPRICED) but warned about.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('model_pricing')
+                field: model_name
+              config:
+                where: "span_type = 'LLM_CALL'"
+                severity: warn
       - name: duration_ms
         data_tests: [not_null]
+      - name: cost_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["PRICED", "UNPRICED", "NOT_APPLICABLE"]
+      - name: committed_at
+        data_tests: [not_null]
+
+unit_tests:
+  - name: stg_spans_dedups_the_batch_and_skips_events_already_in_silver
+    description: >
+      Incremental run. Silver already holds e1 (watermark t1). The batch is everything committed
+      after t1: e1 again (a late duplicate: anti-joined away), e2 twice (the first committed copy
+      wins) and e3. e0 was committed at t1 and is not re-read.
+    model: stg_spans
+    overrides:
+      macros:
+        is_incremental: true
+    given:
+      # SQL format: dbt then needs no columns from the live relation, which doesn't exist yet
+      # on a fresh warehouse (unit tests run before the model is built). The model only reads
+      # event_id and committed_at from itself.
+      - input: this
+        format: sql
+        rows: |
+          select 'e1' as event_id, timestamptz '2026-03-01 10:00:00+00' as committed_at
+      - input: source('raw', 'bronze_spans')
+        rows:
+          - {event_id: e0, span_type: TOOL_CALL, committed_at: "2026-03-01 10:00:00+00", ingested_at: "2026-03-01 09:59:00+00"}
+          - {event_id: e1, span_type: TOOL_CALL, committed_at: "2026-03-01 11:00:00+00", ingested_at: "2026-03-01 10:59:00+00"}
+          - {event_id: e2, span_type: TOOL_CALL, committed_at: "2026-03-01 12:00:00+00", ingested_at: "2026-03-01 11:59:00+00"}
+          - {event_id: e2, span_type: TOOL_CALL, committed_at: "2026-03-01 11:00:00+00", ingested_at: "2026-03-01 10:58:00+00"}
+          - {event_id: e3, span_type: TOOL_CALL, committed_at: "2026-03-01 12:00:00+00", ingested_at: "2026-03-01 11:59:30+00"}
+      - input: ref('model_pricing')
+        rows: []
+    expect:
+      rows:
+        - {event_id: e2, committed_at: "2026-03-01 11:00:00+00", ingested_at: "2026-03-01 10:58:00+00"}
+        - {event_id: e3, committed_at: "2026-03-01 12:00:00+00", ingested_at: "2026-03-01 11:59:30+00"}
+
+  - name: stg_spans_masks_pii_and_leaves_lookalikes_alone
+    model: stg_spans
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: source('raw', 'bronze_spans')
+        rows:
+          - {event_id: email, span_type: LLM_CALL, input_payload: "reach me at jane.doe42@example.com."}
+          - {event_id: phone, span_type: LLM_CALL, input_payload: "Call me on +1 (415) 555-0134."}
+          - {event_id: phone_plain, span_type: LLM_CALL, input_payload: "office 415.555.0134 ext"}
+          - {event_id: card, span_type: LLM_CALL, input_payload: "My card is 4111 1111 1111 1111."}
+          - {event_id: card_dashes, span_type: LLM_CALL, input_payload: "card 5500-0000-0000-0004 ok"}
+          - {event_id: key, span_type: LLM_CALL, input_payload: "key sk-test-AbCdEfGhIjKlMnOpQrStUv here"}
+          - {event_id: aws_key, span_type: LLM_CALL, input_payload: "aws AKIAABCDEFGHIJKLMNOP done"}
+          - {event_id: lookalikes, span_type: LLM_CALL, input_payload: "order ORD-12345 on 2026-12-13, v1.2.3, trace 0af7651916cd43dd, ext 555-0134"}
+          - {event_id: error_msg, span_type: TOOL_CALL, error_message: "lookup failed for bob@example.org"}
+      - input: ref('model_pricing')
+        rows: []
+    expect:
+      rows:
+        - {event_id: email, input_payload: "reach me at [REDACTED_EMAIL].", error_message: null}
+        - {event_id: phone, input_payload: "Call me on [REDACTED_PHONE].", error_message: null}
+        - {event_id: phone_plain, input_payload: "office [REDACTED_PHONE] ext", error_message: null}
+        - {event_id: card, input_payload: "My card is [REDACTED_CARD].", error_message: null}
+        - {event_id: card_dashes, input_payload: "card [REDACTED_CARD] ok", error_message: null}
+        - {event_id: key, input_payload: "key [REDACTED_KEY] here", error_message: null}
+        - {event_id: aws_key, input_payload: "aws [REDACTED_KEY] done", error_message: null}
+        - {event_id: lookalikes, input_payload: "order ORD-12345 on 2026-12-13, v1.2.3, trace 0af7651916cd43dd, ext 555-0134", error_message: null}
+        - {event_id: error_msg, input_payload: null, error_message: "lookup failed for [REDACTED_EMAIL]"}
+
+  - name: stg_spans_prices_with_the_price_in_effect_at_start_time
+    description: >
+      A price change on 2026-06-01 (valid_to of the old row = valid_from of the new one, so the
+      boundary instant takes the new price exactly once), cached input at the cached price, an
+      unknown model (NULL + UNPRICED, never $0) and a non-LLM span ($0, NOT_APPLICABLE).
+      Prices are binary-exact so the expected doubles compare exactly.
+    model: stg_spans
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('model_pricing')
+        rows:
+          - {provider: acme, model_name: m1, valid_from: "2026-01-01 00:00:00+00", valid_to: "2026-06-01 00:00:00+00", input_per_1m: 1.0, output_per_1m: 2.0, cached_input_per_1m: 0.5}
+          - {provider: acme, model_name: m1, valid_from: "2026-06-01 00:00:00+00", valid_to: null, input_per_1m: 3.0, output_per_1m: 6.0, cached_input_per_1m: 0.25}
+      - input: source('raw', 'bronze_spans')
+        rows:
+          - {event_id: before_change, span_type: LLM_CALL, provider: acme, model_name: m1, start_time: "2026-05-31 23:59:59+00", input_tokens: 1000000, output_tokens: 500000}
+          - {event_id: at_change, span_type: LLM_CALL, provider: acme, model_name: m1, start_time: "2026-06-01 00:00:00+00", input_tokens: 1000000, output_tokens: 100000, cached_input_tokens: 500000}
+          - {event_id: unknown_model, span_type: LLM_CALL, provider: acme, model_name: m9, start_time: "2026-06-02 00:00:00+00", input_tokens: 10, output_tokens: 10}
+          - {event_id: tool, span_type: TOOL_CALL, tool_name: search, start_time: "2026-06-02 00:00:00+00"}
+    expect:
+      rows:
+        - {event_id: before_change, estimated_cost_usd: 2.0, cost_status: PRICED}
+        - {event_id: at_change, estimated_cost_usd: 2.225, cost_status: PRICED}
+        - {event_id: unknown_model, estimated_cost_usd: null, cost_status: UNPRICED}
+        - {event_id: tool, estimated_cost_usd: 0.0, cost_status: NOT_APPLICABLE}

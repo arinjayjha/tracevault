@@ -10,11 +10,19 @@ macro-paths: ["macros"]
 target-path: "target"
 clean-targets: ["target", "dbt_packages"]
 
+seeds:
+  tracevault:
+    +schema: ref
+
 models:
   tracevault:
     staging:
-      +schema: silver
-      +materialized: table   # becomes incremental (append + anti-join) in Stage 4
+      +schema: silver   # stg_spans: incremental append + anti-join (config in the model)
+    intermediate:
+      +schema: intermediate
+      +materialized: table
     marts:
       +schema: gold
-      +materialized: table
+      +materialized: table   # Gold is rebuilt in full every run (seconds at this scale)
+      +contract:
+        enforced: true

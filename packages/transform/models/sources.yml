@@ -2,11 +2,19 @@ version: 2
 
 sources:
   - name: raw
-    description: DuckDB mirror of the Iceberg Bronze table, maintained by tracevault_lakehouse.loader.
+    description: >
+      DuckDB mirror of the Iceberg Bronze table (bronze.raw_spans), loaded incrementally by
+      tracevault_lakehouse.loader. A plain table, so source freshness works on committed_at.
     schema: raw
+    loaded_at_field: committed_at
+    config:
+      freshness:
+        warn_after: {count: 36, period: hour}
+        error_after: {count: 72, period: hour}
     tables:
       - name: bronze_spans
-        loaded_at_field: committed_at
         columns:
           - name: event_id
+            data_tests: [not_null]
+          - name: committed_at
             data_tests: [not_null]

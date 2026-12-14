@@ -1,0 +1,35 @@
+version: 2
+
+seeds:
+  - name: model_pricing
+    description: >
+      Effective-dated LLM list prices in USD per 1M tokens (Anthropic first-party API, global
+      routing), verified against platform.claude.com/docs/en/about-claude/pricing on 2026-12-14.
+      valid_from is the start of this seed's coverage, not the model's launch date; valid_to is
+      exclusive and null while the price is current. Not modelled: Claude Haiku 5.5's higher
+      prices for prompts over 100k tokens (simulated prompts stay far below), cache *writes*
+      (priced as normal input), batch and data-residency multipliers. A price change is added
+      as a new row that closes the previous one (valid_to = new valid_from); the effective-dated
+      join is unit-tested with such a change in stg_spans.yml.
+    config:
+      column_types:
+        provider: varchar
+        model_name: varchar
+        valid_from: timestamp with time zone
+        valid_to: timestamp with time zone
+        input_per_1m: double
+        output_per_1m: double
+        cached_input_per_1m: double
+    columns:
+      - name: provider
+        data_tests: [not_null]
+      - name: model_name
+        data_tests: [not_null]
+      - name: valid_from
+        data_tests: [not_null]
+      - name: input_per_1m
+        data_tests: [not_null]
+      - name: output_per_1m
+        data_tests: [not_null]
+      - name: cached_input_per_1m
+        data_tests: [not_null]
